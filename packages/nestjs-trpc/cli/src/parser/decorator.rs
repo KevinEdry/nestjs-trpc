@@ -1,9 +1,8 @@
+use crate::parser::schema::collect_schema_identifiers;
 use crate::parser::ParsedFile;
 use crate::ProcedureType;
-use std::collections::HashSet;
 use swc_ecma_ast::{
-    CallExpr, Callee, Decorator, Expr, ExprOrSpread, MemberExpr, ObjectLit, Prop, PropName,
-    PropOrSpread,
+    CallExpr, Callee, Decorator, Expr, ExprOrSpread, ObjectLit, Prop, PropName, PropOrSpread,
 };
 use tracing::{debug, trace, warn};
 
@@ -274,78 +273,6 @@ impl DecoratorParser {
             Expr::OptChain(e) => e.span,
             Expr::Invalid(e) => e.span,
         }
-    }
-}
-
-pub(crate) fn collect_schema_identifiers(expression: &Expr) -> Vec<String> {
-    let mut found = HashSet::new();
-    walk_expression_for_identifiers(expression, &mut found);
-    // Sorted so the generated imports are stable from one run to the next
-    let mut identifiers: Vec<String> = found.into_iter().collect();
-    identifiers.sort();
-    identifiers
-}
-
-fn walk_expression_for_identifiers(expression: &Expr, found: &mut HashSet<String>) {
-    match expression {
-        Expr::Ident(identifier) => {
-            let name = identifier.sym.as_ref();
-            if name != "z" {
-                found.insert(name.to_string());
-            }
-        }
-        Expr::Member(member_expression) => {
-            walk_member_expression_for_root(member_expression, found);
-        }
-        Expr::Call(call_expression) => {
-            walk_call_expression_for_identifiers(call_expression, found);
-        }
-        Expr::Object(object) => {
-            walk_object_properties_for_identifiers(&object.props, found);
-        }
-        Expr::Array(array) => {
-            for element in array.elems.iter().flatten() {
-                walk_expression_for_identifiers(&element.expr, found);
-            }
-        }
-        _ => {}
-    }
-}
-
-fn walk_object_properties_for_identifiers(
-    properties: &[PropOrSpread],
-    found: &mut HashSet<String>,
-) {
-    for property_or_spread in properties {
-        let PropOrSpread::Prop(property) = property_or_spread else {
-            continue;
-        };
-        let Prop::KeyValue(key_value) = &**property else {
-            continue;
-        };
-        walk_expression_for_identifiers(&key_value.value, found);
-    }
-}
-
-fn walk_member_expression_for_root(member_expression: &MemberExpr, found: &mut HashSet<String>) {
-    match &*member_expression.obj {
-        Expr::Ident(identifier) => {
-            let name = identifier.sym.as_ref();
-            if name != "z" {
-                found.insert(name.to_string());
-            }
-        }
-        Expr::Member(nested) => walk_member_expression_for_root(nested, found),
-        _ => walk_expression_for_identifiers(&member_expression.obj, found),
-    }
-}
-
-fn walk_call_expression_for_identifiers(call_expression: &CallExpr, found: &mut HashSet<String>) {
-    if let Callee::Expr(callee_expression) = &call_expression.callee {
-        walk_expression_for_identifiers(callee_expression, found);
-    }
-    for argument in &call_expression.args {
-        walk_expression_for_identifiers(&argument.expr, found);
     }
 }
 

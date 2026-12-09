@@ -1,5 +1,6 @@
 mod flatten;
 mod helpers;
+mod references;
 
 use crate::error::GeneratorError;
 use crate::parser::{ParsedFile, TsParser};
@@ -7,6 +8,9 @@ use std::collections::HashSet;
 use std::path::Path;
 
 pub use flatten::ZodFlattener;
+pub(crate) use references::{
+    collect_schema_identifiers, identifiers_in_schema, replace_schema_references,
+};
 
 pub type ZodResult<T> = std::result::Result<T, GeneratorError>;
 

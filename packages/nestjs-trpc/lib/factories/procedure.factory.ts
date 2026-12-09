@@ -1,6 +1,7 @@
 import { Inject, Injectable } from '@nestjs/common';
 import type { LoggerService } from '@nestjs/common';
 import { MetadataScanner, ModuleRef } from '@nestjs/core';
+import type { Module } from '@nestjs/core/injector/module';
 import {
   MIDDLEWARES_KEY,
   PROCEDURE_METADATA_KEY,
@@ -18,7 +19,49 @@ import {
 import { ProcedureOptions, TRPCMiddleware } from '../interfaces';
 import type { Class, Constructor } from 'type-fest';
 import { ProcedureType } from '../trpc.enum';
-import { uniqWith, isEqual } from 'lodash';
+
+type Middleware = Constructor<TRPCMiddleware> | Class<TRPCMiddleware>;
+
+interface MiddlewareScope {
+  middlewares: Middleware[];
+  module?: Module;
+}
+
+// ModuleRef.get cannot follow imports while keeping provider lookup scoped.
+function findImportedMiddlewareOwner(
+  module: Module,
+  middleware: Middleware,
+  visited = new Set<Module>(),
+  reexportsOnly = false,
+): Module | undefined {
+  let owner: Module | undefined;
+  for (const imported of module.imports) {
+    if (
+      visited.has(imported) ||
+      (reexportsOnly && !module.exports.has(imported.metatype))
+    ) {
+      continue;
+    }
+    visited.add(imported);
+    if (
+      imported.exports.has(middleware) &&
+      imported.providers.has(middleware)
+    ) {
+      owner = imported;
+    } else {
+      const reexported = findImportedMiddlewareOwner(
+        imported,
+        middleware,
+        visited,
+        true,
+      );
+      if (reexported) {
+        return reexported;
+      }
+    }
+  }
+  return owner;
+}
 
 @Injectable()
 export class ProcedureFactory {
@@ -29,14 +72,13 @@ export class ProcedureFactory {
   ) {}
 
   getProcedures(
-    instance: any,
     prototype: Record<string, (...args: Array<unknown>) => unknown>,
   ): Array<ProcedureFactoryMetadata> {
-    const methodNames = this.metadataScanner.getAllMethodNames(instance);
+    const methodNames = this.metadataScanner.getAllMethodNames(prototype);
 
-    return methodNames.map((name) =>
-      this.extractProcedureMetadata(name, prototype),
-    );
+    return methodNames
+      .map((name) => this.extractProcedureMetadata(name, prototype))
+      .filter((procedure) => procedure.type != null);
   }
 
   private extractProcedureParams(
@@ -55,9 +97,8 @@ export class ProcedureFactory {
     const type = Reflect.getMetadata(PROCEDURE_TYPE_KEY, callback);
     const metadata = Reflect.getMetadata(PROCEDURE_METADATA_KEY, callback);
 
-    const middlewares: Array<
-      Class<TRPCMiddleware> | Constructor<TRPCMiddleware>
-    > = Reflect.getMetadata(MIDDLEWARES_KEY, callback) || [];
+    const middlewares: Middleware[] =
+      Reflect.getMetadata(MIDDLEWARES_KEY, callback) ?? [];
 
     return {
       input: metadata?.input,
@@ -65,7 +106,7 @@ export class ProcedureFactory {
       meta: metadata?.meta,
       middlewares,
       type,
-      name: callback.name,
+      name,
       implementation: callback,
       params: this.extractProcedureParams(prototype, name),
     };
@@ -74,29 +115,25 @@ export class ProcedureFactory {
   serializeProcedures(
     procedures: Array<ProcedureFactoryMetadata>,
     instance: any,
-    camelCasedRouterName: string,
+    path: string,
     procedureBuilder: TRPCPublicProcedure,
-    routerMiddlewares: Array<
-      Constructor<TRPCMiddleware> | Class<TRPCMiddleware>
-    >,
+    routerMiddlewares: Middleware[],
+    owner?: { module: Module; inherited?: MiddlewareScope },
   ): Record<string, any> {
-    const serializedProcedures = Object.create({});
+    const serializedProcedures = Object.create(null);
 
     for (const procedure of procedures) {
       const { input, output, meta, type, middlewares, name, params } =
         procedure;
 
-      const uniqueMiddlewares = uniqWith(
-        [...routerMiddlewares, ...middlewares],
-        isEqual,
-      );
+      const local = {
+        middlewares: [...routerMiddlewares, ...middlewares],
+        module: owner?.module,
+      };
       const procedureInstance = this.createProcedureInstance(
         procedureBuilder,
-        uniqueMiddlewares,
+        owner?.inherited ? [owner.inherited, local] : [local],
       );
-      const routerInstance = this.moduleRef.get(instance.constructor, {
-        strict: false,
-      });
 
       serializedProcedures[name] = this.createSerializedProcedure(
         procedureInstance,
@@ -105,12 +142,12 @@ export class ProcedureFactory {
         output,
         meta,
         type,
-        routerInstance,
+        instance,
         params,
       );
 
       this.logger.log(
-        `Mapped {${type}, ${camelCasedRouterName}.${name}} route.`,
+        `Mapped {${type}, ${path}.${name}} route.`,
         'Router Factory',
       );
     }
@@ -120,15 +157,25 @@ export class ProcedureFactory {
 
   private createProcedureInstance(
     procedure: TRPCPublicProcedure,
-    middlewares: Array<Constructor<TRPCMiddleware> | Class<TRPCMiddleware>>,
+    scopes: MiddlewareScope[],
   ): TRPCPublicProcedure {
-    for (const middleware of middlewares) {
-      const customProcedureInstance = this.moduleRef.get(middleware, {
-        strict: false,
-      });
-      if (typeof customProcedureInstance.use === 'function') {
-        //@ts-expect-error this is expected since the type is correct.
-        procedure = procedure.use((opts) => customProcedureInstance.use(opts));
+    const instances = new Set<TRPCMiddleware>();
+
+    for (const { middlewares, module } of scopes) {
+      for (const middleware of new Set(middlewares)) {
+        const owner = module?.providers.has(middleware)
+          ? module
+          : module && findImportedMiddlewareOwner(module, middleware);
+        const instance: TRPCMiddleware = owner
+          ? owner
+              .getProviderByKey<ModuleRef>(ModuleRef)
+              .instance.get(middleware, { strict: true })
+          : this.moduleRef.get(middleware, { strict: false });
+        if (typeof instance.use === 'function' && !instances.has(instance)) {
+          instances.add(instance);
+          //@ts-expect-error this is expected since the type is correct.
+          procedure = procedure.use((opts) => instance.use(opts));
+        }
       }
     }
     return procedure;

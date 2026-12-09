@@ -1,12 +1,17 @@
+mod imports;
+mod routes;
 pub mod server;
 pub mod types;
 
-use std::collections::HashSet;
+use imports::NamedImport;
+use std::collections::{HashMap, HashSet};
 use std::fmt::Write;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
 use crate::parser::module::TransformerInfo;
 
+pub(crate) use imports::{SchemaLocation, SchemaLocations};
+pub(crate) use routes::router_key;
 pub use server::{generate_server_file, ServerGenerator};
 pub use types::{generate_types_file, TypesGenerator};
 
@@ -178,42 +183,26 @@ impl StaticGenerator {
         &self,
         keyword: &str,
         names: I,
-        locations: &std::collections::HashMap<String, std::path::PathBuf>,
+        locations: &HashMap<String, PathBuf>,
         output_file_path: &Path,
     ) -> String
     where
         I: IntoIterator<Item = &'a str>,
     {
-        let output_dir = output_file_path.parent().unwrap_or_else(|| Path::new("."));
-
-        let mut seen_names: HashSet<&str> = HashSet::new();
-        let mut path_order: Vec<String> = Vec::new();
-        let mut names_by_path: std::collections::HashMap<String, Vec<&str>> =
-            std::collections::HashMap::new();
-
-        group_schema_names_by_path(
-            names,
-            locations,
-            output_dir,
-            &mut seen_names,
-            &mut path_order,
-            &mut names_by_path,
-            self.import_extension,
-        );
-
-        let q = self.quote();
-        let term = self.terminator();
-
-        path_order
-            .iter()
-            .filter_map(|path| {
-                let names = names_by_path.get(path)?;
-                let names_joined = names.join(", ");
-                Some(format!(
-                    "{keyword} {{ {names_joined} }} from {q}{path}{q}{term}\n"
-                ))
+        let mut seen = HashSet::new();
+        let imports: Vec<_> = names
+            .into_iter()
+            .filter(|name| seen.insert(*name))
+            .filter_map(|name| {
+                let source_file = locations.get(name)?.clone();
+                Some(NamedImport {
+                    source_file,
+                    export_name: name.to_owned(),
+                    local_name: name.to_owned(),
+                })
             })
-            .collect()
+            .collect();
+        render_imports(self, keyword, imports.iter(), output_file_path)
     }
 
     fn calculate_relative_path(from_dir: &Path, to_file: &Path, import_extension: bool) -> String {
@@ -244,30 +233,58 @@ impl StaticGenerator {
     }
 }
 
-fn group_schema_names_by_path<'a, I>(
-    schema_names: I,
-    schema_locations: &std::collections::HashMap<String, std::path::PathBuf>,
-    output_dir: &Path,
-    seen_names: &mut HashSet<&'a str>,
-    path_order: &mut Vec<String>,
-    names_by_path: &mut std::collections::HashMap<String, Vec<&'a str>>,
-    import_extension: bool,
-) where
-    I: IntoIterator<Item = &'a str>,
-{
-    for name in schema_names {
-        if !seen_names.insert(name) {
+fn render_imports<'a>(
+    generator: &StaticGenerator,
+    keyword: &str,
+    imports: impl Iterator<Item = &'a NamedImport>,
+    output_file_path: &Path,
+) -> String {
+    let directory = output_file_path.parent().unwrap_or_else(|| Path::new("."));
+    let quote = generator.quote();
+    let terminator = generator.terminator();
+    let mut paths = Vec::new();
+    let mut named = HashMap::<String, Vec<String>>::new();
+    let mut statements = String::new();
+    for import in imports {
+        let path = resolve_import_path(directory, &import.source_file, generator.import_extension);
+        if import.export_name == "*" {
+            let local = &import.local_name;
+            let _ = writeln!(
+                statements,
+                "{keyword} * as {local} from {quote}{path}{quote}{terminator}"
+            );
             continue;
         }
-        let Some(source_path) = schema_locations.get(name) else {
-            continue;
-        };
-        let import_path = resolve_import_path(output_dir, source_path, import_extension);
-        if !names_by_path.contains_key(&import_path) {
-            path_order.push(import_path.clone());
-        }
-        names_by_path.entry(import_path).or_default().push(name);
+        record_named_import(import, path, &mut paths, &mut named);
     }
+    for path in paths {
+        let specifiers = named[&path].join(", ");
+        let _ = writeln!(
+            statements,
+            "{keyword} {{ {specifiers} }} from {quote}{path}{quote}{terminator}"
+        );
+    }
+    statements
+}
+
+fn record_named_import(
+    import: &NamedImport,
+    path: String,
+    paths: &mut Vec<String>,
+    names: &mut HashMap<String, Vec<String>>,
+) {
+    let specifier = if import.export_name == import.local_name {
+        import.local_name.clone()
+    } else {
+        format!("{} as {}", import.export_name, import.local_name)
+    };
+    names
+        .entry(path.clone())
+        .or_insert_with(|| {
+            paths.push(path);
+            Vec::new()
+        })
+        .push(specifier);
 }
 
 fn resolve_import_path(output_dir: &Path, source_path: &Path, import_extension: bool) -> String {

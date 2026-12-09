@@ -47,6 +47,7 @@ pub use watcher::{WatchConfig, WatchSession};
 pub struct RouterMetadata {
     pub name: String,
     pub alias: Option<String>,
+    pub mount_path: Vec<String>,
     pub file_path: std::path::PathBuf,
     pub procedures: Vec<ProcedureMetadata>,
 }

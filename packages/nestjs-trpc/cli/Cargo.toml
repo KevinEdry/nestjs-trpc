@@ -49,6 +49,9 @@ swc_ecma_codegen = "21"
 walkdir = "2.5"
 globset = "0.4"
 
+# Unicode normalization for route names (also used by url via idna)
+icu_normalizer = { version = "2.1", default-features = false, features = ["compiled_data"] }
+
 # Path utilities
 pathdiff = "0.2"
 

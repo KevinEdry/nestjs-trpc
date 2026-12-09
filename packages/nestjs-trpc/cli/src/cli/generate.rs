@@ -1,5 +1,5 @@
 use std::fs;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 
 use anyhow::{Context, Result};
@@ -69,18 +69,20 @@ pub fn run_generate(
 
     if dry_run {
         run_dry_run_generation(
-            base_directory,
+            &root_module_path,
             &output_path,
             &router_pattern,
+            router_pattern_override.is_some(),
             json_output,
             transformer.as_ref(),
             should_add_js,
         )
     } else {
         run_normal_generation(
-            base_directory,
+            &root_module_path,
             &output_path,
             &router_pattern,
+            router_pattern_override.is_some(),
             transformer.as_ref(),
             should_add_js,
         )
@@ -96,18 +98,21 @@ fn extract_transformer_from_module(root_module_path: &std::path::Path) -> Option
 }
 
 fn run_normal_generation(
-    base_directory: &std::path::Path,
-    output_path: &std::path::Path,
+    entrypoint: &Path,
+    output_path: &Path,
     router_pattern: &str,
+    filter_registered: bool,
     transformer: Option<&TransformerInfo>,
     import_extension: bool,
 ) -> Result<ExitCode> {
-    let generation_result = nestjs_trpc::run_generation(
-        base_directory,
+    let generation_result = nestjs_trpc::generation::run_generation_with_entrypoint(
+        entrypoint.parent().unwrap_or_else(|| Path::new(".")),
         output_path,
         router_pattern,
         transformer,
         import_extension,
+        Some(entrypoint),
+        filter_registered,
     )?;
 
     print_summary(
@@ -119,22 +124,26 @@ fn run_normal_generation(
 }
 
 fn run_dry_run_generation(
-    base_directory: &std::path::Path,
-    output_path: &std::path::Path,
+    entrypoint: &Path,
+    output_path: &Path,
     router_pattern: &str,
+    filter_registered: bool,
     json_output: bool,
     transformer: Option<&TransformerInfo>,
     import_extension: bool,
 ) -> Result<ExitCode> {
+    let base_directory = entrypoint.parent().unwrap_or_else(|| Path::new("."));
     let temp_directory = tempfile::tempdir().context("Failed to create temporary directory")?;
     let temp_output_path = temp_directory.path().join("@generated");
 
-    let generation_result = nestjs_trpc::run_generation(
+    let generation_result = nestjs_trpc::generation::run_generation_with_entrypoint(
         base_directory,
         &temp_output_path,
         router_pattern,
         transformer,
         import_extension,
+        Some(entrypoint),
+        filter_registered,
     )?;
 
     let generated_server_path = temp_output_path.join("server.ts");

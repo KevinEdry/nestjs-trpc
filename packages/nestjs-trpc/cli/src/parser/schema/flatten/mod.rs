@@ -256,6 +256,25 @@ mod tests {
     }
 
     #[test]
+    fn flattens_private_shorthand_values_in_a_local_schema() {
+        let project = create_temporary_project();
+        let path = write_file(
+            project.path(),
+            "users.procedures.ts",
+            "const inner = z.string(); const schema = z.object({ unit: z.literal('inner'), inner });",
+        );
+        let parser = TsParser::new();
+        let file = parser.parse_file(&path).expect("Parse provider file");
+        let result = ZodFlattener::new(&parser, project.path())
+            .flatten_schema("schema", &file)
+            .expect("Flatten local schema");
+        assert_eq!(
+            result,
+            "z.object({ unit: z.literal('inner'), inner: z.string() })"
+        );
+    }
+
+    #[test]
     fn test_flatten_variable_reference() {
         let temporary_directory = create_temporary_project();
         let base = temporary_directory.path();

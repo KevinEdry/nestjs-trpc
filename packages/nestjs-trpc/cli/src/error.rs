@@ -178,6 +178,9 @@ pub enum GeneratorError {
     ))]
     NoRouters,
 
+    #[error("Router path collision at '{path}': {reason}")]
+    RouteCollision { path: String, reason: &'static str },
+
     #[error("Failed to flatten Zod schema '{schema}' in '{path}': {message}")]
     SchemaFlattenFailed {
         path: PathBuf,

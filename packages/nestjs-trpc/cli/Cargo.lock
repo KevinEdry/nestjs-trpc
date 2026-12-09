@@ -1104,6 +1104,7 @@ dependencies = [
  "crossbeam-channel",
  "ctrlc",
  "globset",
+ "icu_normalizer",
  "indicatif",
  "insta",
  "jsonc-parser",

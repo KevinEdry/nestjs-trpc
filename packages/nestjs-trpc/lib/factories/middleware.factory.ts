@@ -31,10 +31,7 @@ export class MiddlewareFactory {
     const routerMiddlewaresMetadata = routers.flatMap((router) => {
       const { instance, middlewares } = router;
       const prototype = Object.getPrototypeOf(instance);
-      const procedures = this.procedureFactory.getProcedures(
-        instance,
-        prototype,
-      );
+      const procedures = this.procedureFactory.getProcedures(prototype);
 
       const procedureMiddleware = procedures.flatMap((procedure) => {
         return procedure.middlewares ?? [];

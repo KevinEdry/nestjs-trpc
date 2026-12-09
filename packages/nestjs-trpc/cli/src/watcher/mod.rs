@@ -37,6 +37,9 @@ pub struct WatchConfig {
 
     /// Add .js extension to local import paths for ESM compatibility
     pub import_extension: bool,
+
+    entrypoint: Option<PathBuf>,
+    filter_registered: bool,
 }
 
 impl WatchConfig {
@@ -55,6 +58,8 @@ impl WatchConfig {
             verbose: false,
             transformer: None,
             import_extension: false,
+            entrypoint: None,
+            filter_registered: false,
         }
     }
 
@@ -85,6 +90,25 @@ impl WatchConfig {
         self.import_extension = import_extension;
         self
     }
+
+    #[must_use]
+    pub fn with_entrypoint(mut self, entrypoint: PathBuf, filter_registered: bool) -> Self {
+        self.entrypoint = Some(entrypoint);
+        self.filter_registered = filter_registered;
+        self
+    }
+
+    fn generate(&self) -> Result<crate::GenerationResult> {
+        crate::generation::run_generation_with_entrypoint(
+            &self.base_directory,
+            &self.output_directory,
+            &self.router_pattern,
+            self.transformer.as_ref(),
+            self.import_extension,
+            self.entrypoint.as_deref(),
+            self.filter_registered,
+        )
+    }
 }
 
 /// A watch session that monitors files and triggers regeneration on changes.
@@ -106,13 +130,21 @@ impl WatchSession {
         use crossbeam_channel::bounded;
         use notify::RecursiveMode;
 
+        if let Some(entrypoint) = &self.config.entrypoint {
+            anyhow::ensure!(
+                entrypoint.is_file(),
+                "Entrypoint '{}' is missing or is not a file",
+                entrypoint.display()
+            );
+        }
+
         let watchable_files = find_watchable_files(
             &self.config.base_directory,
             &self.config.router_pattern,
             &self.config.output_directory,
         )?;
 
-        if watchable_files.is_empty() {
+        if watchable_files.is_empty() && self.config.entrypoint.is_none() {
             anyhow::bail!(
                 "No files found matching pattern '{}' in '{}'. \
                 Watch mode requires at least one file to monitor.",
@@ -124,9 +156,6 @@ impl WatchSession {
         self.terminal.clear_screen()?;
         print_startup_message(watchable_files.len(), &self.config.router_pattern);
 
-        let generation_result = self.run_initial_generation();
-        self.print_generation_result(&generation_result);
-
         let (file_event_sender, file_event_receiver) = bounded(100);
         let shutdown_receiver = setup_shutdown_handler()?;
 
@@ -137,6 +166,9 @@ impl WatchSession {
             .watcher()
             .watch(&self.config.base_directory, RecursiveMode::Recursive)
             .context("Failed to start watching directory")?;
+
+        let generation_result = self.run_initial_generation();
+        self.print_generation_result(&generation_result);
 
         let config_clone = self.config.clone();
 
@@ -151,13 +183,7 @@ impl WatchSession {
     }
 
     fn run_initial_generation(&self) -> Result<crate::GenerationResult> {
-        crate::run_generation(
-            &self.config.base_directory,
-            &self.config.output_directory,
-            &self.config.router_pattern,
-            self.config.transformer.as_ref(),
-            self.config.import_extension,
-        )
+        self.config.generate()
     }
 
     #[allow(clippy::unused_self)]
@@ -189,15 +215,7 @@ impl WatchSession {
 
 #[allow(clippy::unnecessary_wraps)]
 fn handle_file_change(config: &WatchConfig) -> Result<()> {
-    let generation_result = regenerate_with_spinner(|| {
-        crate::run_generation(
-            &config.base_directory,
-            &config.output_directory,
-            &config.router_pattern,
-            config.transformer.as_ref(),
-            config.import_extension,
-        )
-    });
+    let generation_result = regenerate_with_spinner(|| config.generate());
 
     match generation_result {
         Ok(result) => print_success(

@@ -93,7 +93,7 @@ describe('ProcedureFactory', () => {
         }
       );
 
-      const result = procedureFactory.getProcedures(mockInstance, mockPrototype);
+      const result = procedureFactory.getProcedures(mockPrototype);
 
       expect(result).toHaveLength(1);
       expect(result[0]).toMatchObject({
@@ -128,7 +128,7 @@ describe('ProcedureFactory', () => {
 
       metadataScanner.getAllMethodNames.mockImplementation(() => ['getAdmin']);
 
-      const result = procedureFactory.getProcedures(mockInstance, mockPrototype);
+      const result = procedureFactory.getProcedures(mockPrototype);
 
       expect(result).toHaveLength(1);
       expect(result[0].meta).toEqual(procedureMeta);
@@ -152,7 +152,7 @@ describe('ProcedureFactory', () => {
 
       metadataScanner.getAllMethodNames.mockImplementation(() => ['createItem']);
 
-      const result = procedureFactory.getProcedures(mockInstance, mockPrototype);
+      const result = procedureFactory.getProcedures(mockPrototype);
 
       expect(result).toHaveLength(1);
       expect(result[0].meta).toEqual(procedureMeta);
@@ -172,7 +172,7 @@ describe('ProcedureFactory', () => {
 
       metadataScanner.getAllMethodNames.mockImplementation(() => ['getData']);
 
-      const result = procedureFactory.getProcedures(mockInstance, mockPrototype);
+      const result = procedureFactory.getProcedures(mockPrototype);
 
       expect(result).toHaveLength(1);
       expect(result[0].meta).toBeUndefined();
@@ -414,7 +414,7 @@ describe('ProcedureFactory', () => {
 
       metadataScanner.getAllMethodNames.mockImplementation(() => ['onMessage']);
 
-      const result = procedureFactory.getProcedures(mockInstance, mockPrototype);
+      const result = procedureFactory.getProcedures(mockPrototype);
 
       expect(result).toHaveLength(1);
       expect(result[0]).toMatchObject({

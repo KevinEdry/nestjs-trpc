@@ -1,5 +1,7 @@
-use crate::generator::StaticGenerator;
-use crate::{OutputInference, ProcedureMetadata, RouterMetadata};
+use super::imports::{resolve_imports, SchemaLocation, SchemaLocations};
+use super::routes::{Route, RouteTree};
+use super::{GeneratorResult, StaticGenerator};
+use crate::{ProcedureMetadata, RouterMetadata};
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 
@@ -56,129 +58,94 @@ impl ServerGenerator {
 
     #[must_use]
     pub fn generate(&self, routers: &[RouterMetadata]) -> String {
-        let mut output = String::new();
-
-        output.push_str(GENERATED_FILE_HEADER);
-        output.push('\n');
-
-        output.push_str(&self.static_generator.generate_static_declarations());
-
-        output.push('\n');
-
-        output.push_str(&self.generate_app_router(routers));
-
-        output.push('\n');
-
-        output.push_str(&self.generate_app_router_type_export());
-
-        output
+        self.render_file(&RouteTree::new(routers), "")
     }
 
     #[must_use]
     pub fn generate_with_schema_imports(
         &self,
         routers: &[RouterMetadata],
-        schema_locations: &HashMap<String, std::path::PathBuf>,
+        schema_locations: &HashMap<String, PathBuf>,
         output_file_path: &Path,
     ) -> String {
-        let mut output = String::new();
+        let bindings = resolve_imports(routers, &self.static_generator, |_, name| {
+            let source_file = schema_locations.get(name)?.clone();
+            Some(SchemaLocation {
+                source_file,
+                export_name: name.to_owned(),
+            })
+        });
+        let imports = bindings.render(&self.static_generator, output_file_path);
+        self.render_file(&RouteTree::new(&bindings.routers), &imports)
+    }
 
+    pub(crate) fn generate_with_file_imports(
+        &self,
+        routers: &[RouterMetadata],
+        schema_locations: &SchemaLocations,
+        output_file_path: &Path,
+    ) -> GeneratorResult<String> {
+        let bindings = resolve_imports(routers, &self.static_generator, |file, name| {
+            schema_locations.get(file)?.get(name).cloned()
+        });
+        let tree = RouteTree::new(&bindings.routers);
+        tree.validate()?;
+        let imports = bindings.render(&self.static_generator, output_file_path);
+        Ok(self.render_file(&tree, &imports))
+    }
+
+    fn render_file(&self, tree: &RouteTree<'_>, imports: &str) -> String {
+        let mut output = String::new();
         output.push_str(GENERATED_FILE_HEADER);
         output.push('\n');
-
         output.push_str(&self.static_generator.generate_static_declarations());
-
-        let schema_names: Vec<&str> = routers
-            .iter()
-            .flat_map(|r| &r.procedures)
-            .flat_map(Self::extract_schema_refs)
-            .collect();
-
-        self.append_schema_imports(
-            &mut output,
-            &schema_names,
-            schema_locations,
-            output_file_path,
-        );
-
-        self.append_output_inference_imports(&mut output, routers, output_file_path);
-
+        output.push_str(imports);
         output.push('\n');
-
-        output.push_str(&self.generate_app_router(routers));
-
+        output.push_str(&self.render_app_router(tree));
         output.push('\n');
-
         output.push_str(&self.generate_app_router_type_export());
-
         output
     }
 
     #[must_use]
     pub fn generate_app_router(&self, routers: &[RouterMetadata]) -> String {
-        let term = self.terminator();
-
-        if routers.is_empty() {
-            return format!("const appRouter = t.router({{}}){term}\n");
-        }
-
-        let merged = merge_routers_by_key(routers);
-        let router_strings: Vec<String> = merged
-            .iter()
-            .map(|(key, procedures)| self.generate_merged_router_string(key, procedures, 1))
-            .collect();
-
-        let routers_content = router_strings.join(",\n");
-
-        format!("const appRouter = t.router({{\n{routers_content}\n}}){term}\n")
+        self.render_app_router(&RouteTree::new(routers))
     }
 
-    fn generate_merged_router_string(
-        &self,
-        router_key: &str,
-        procedures: &[&ProcedureMetadata],
-        depth: usize,
-    ) -> String {
-        let indent = self.indent.repeat(depth);
-        let inner_indent = self.indent.repeat(depth + 1);
-
-        if procedures.is_empty() {
-            return format!("{indent}{router_key}: t.router({{}})");
+    fn render_app_router(&self, tree: &RouteTree<'_>) -> String {
+        let terminator = self.terminator();
+        if tree.entries.is_empty() {
+            return format!("const appRouter = t.router({{}}){terminator}\n");
         }
+        let contents = self.render_entries(tree, 1);
+        format!("const appRouter = t.router({{\n{contents}\n}}){terminator}\n")
+    }
 
-        let procedure_strings: Vec<String> = procedures
+    fn render_entries(&self, tree: &RouteTree<'_>, depth: usize) -> String {
+        tree.entries
             .iter()
-            .map(|procedure| self.generate_procedure_string(procedure, depth + 1))
-            .collect();
+            .map(|(key, route)| match route {
+                Route::Group(group) => self.render_group(key, group, depth),
+                Route::Procedure(procedure) => self.generate_procedure_string(procedure, depth),
+            })
+            .collect::<Vec<_>>()
+            .join(",\n")
+    }
 
-        let procedures_content = procedure_strings.join(",\n");
-
-        format!("{indent}{router_key}: t.router({{\n{procedures_content}\n{inner_indent}}})")
+    fn render_group(&self, key: &str, tree: &RouteTree<'_>, depth: usize) -> String {
+        let indent = self.indent.repeat(depth);
+        let key = property_key(key);
+        if tree.entries.is_empty() {
+            return format!("{indent}{key}: t.router({{}})");
+        }
+        let inner_indent = self.indent.repeat(depth + 1);
+        let contents = self.render_entries(tree, depth + 1);
+        format!("{indent}{key}: t.router({{\n{contents}\n{inner_indent}}})")
     }
 
     #[must_use]
     pub fn generate_router_string(&self, router: &RouterMetadata, depth: usize) -> String {
-        let indent = self.indent.repeat(depth);
-        let inner_indent = self.indent.repeat(depth + 1);
-
-        let router_key = router
-            .alias
-            .clone()
-            .unwrap_or_else(|| to_camel_case(&router.name));
-
-        if router.procedures.is_empty() {
-            return format!("{indent}{router_key}: t.router({{}})");
-        }
-
-        let procedure_strings: Vec<String> = router
-            .procedures
-            .iter()
-            .map(|proc| self.generate_procedure_string(proc, depth + 1))
-            .collect();
-
-        let procedures_content = procedure_strings.join(",\n");
-
-        format!("{indent}{router_key}: t.router({{\n{procedures_content}\n{inner_indent}}})")
+        self.render_entries(&RouteTree::new(std::slice::from_ref(router)), depth)
     }
 
     #[must_use]
@@ -188,7 +155,8 @@ impl ServerGenerator {
 
         let mut chain_parts: Vec<String> = Vec::new();
 
-        chain_parts.push(format!("{indent}{}: publicProcedure", procedure.name));
+        let key = property_key(&procedure.name);
+        chain_parts.push(format!("{indent}{key}: publicProcedure"));
 
         if let Some(input) = &procedure.input_schema {
             chain_parts.push(format!("{chain_indent}.input({input})"));
@@ -216,15 +184,9 @@ impl ServerGenerator {
             return "any".to_string();
         };
 
-        let quote = if self.static_generator.use_single_quotes {
-            '\''
-        } else {
-            '"'
-        };
         let class_name = &inference.router_class_name;
-        let method_name = &procedure.name;
-
-        format!("unknown as Awaited<ReturnType<{class_name}[{quote}{method_name}{quote}]>>")
+        let method_name = string_literal(&procedure.name, self.static_generator.use_single_quotes);
+        format!("unknown as Awaited<ReturnType<{class_name}[{method_name}]>>")
     }
 
     #[must_use]
@@ -240,102 +202,31 @@ impl ServerGenerator {
             ""
         }
     }
+}
 
-    fn extract_schema_refs(procedure: &ProcedureMetadata) -> Vec<&str> {
-        let input_ref = procedure.input_schema_ref.as_deref();
-        let output_ref = procedure.output_schema_ref.as_deref();
-        let mut refs: Vec<&str> = [input_ref, output_ref].into_iter().flatten().collect();
-        refs.extend(procedure.schema_identifiers.iter().map(String::as_str));
-        refs
+fn property_key(key: &str) -> String {
+    use swc_ecma_ast::Ident;
+
+    if key == "__proto__" {
+        return format!("[{}]", string_literal(key, false));
     }
-
-    fn append_schema_imports(
-        &self,
-        output: &mut String,
-        schema_names: &[&str],
-        schema_locations: &HashMap<String, std::path::PathBuf>,
-        output_file_path: &Path,
-    ) {
-        if schema_names.is_empty() {
-            return;
-        }
-
-        let schema_imports = self.static_generator.generate_schema_imports(
-            schema_names.iter().copied(),
-            schema_locations,
-            output_file_path,
-        );
-
-        if !schema_imports.is_empty() {
-            output.push_str(&schema_imports);
-        }
-    }
-
-    fn append_output_inference_imports(
-        &self,
-        output: &mut String,
-        routers: &[RouterMetadata],
-        output_file_path: &Path,
-    ) {
-        let inferences: Vec<&OutputInference> = routers
-            .iter()
-            .flat_map(|router| &router.procedures)
-            .filter_map(|procedure| procedure.output_inference.as_ref())
-            .collect();
-
-        if inferences.is_empty() {
-            return;
-        }
-
-        let mut type_locations: HashMap<String, PathBuf> = HashMap::new();
-        for inference in &inferences {
-            type_locations
-                .entry(inference.router_class_name.clone())
-                .or_insert_with(|| inference.router_file_path.clone());
-        }
-
-        let type_imports = self.static_generator.generate_type_imports(
-            inferences
-                .iter()
-                .map(|inference| inference.router_class_name.as_str()),
-            &type_locations,
-            output_file_path,
-        );
-
-        if !type_imports.is_empty() {
-            output.push_str(&type_imports);
-        }
+    let mut characters = key.chars();
+    let is_identifier = characters.next().is_some_and(Ident::is_valid_start)
+        && characters.all(Ident::is_valid_continue);
+    if is_identifier {
+        key.to_owned()
+    } else {
+        string_literal(key, false)
     }
 }
 
-fn to_camel_case(s: &str) -> String {
-    let mut chars = s.chars();
-    chars.next().map_or_else(String::new, |first| {
-        first.to_lowercase().chain(chars).collect()
-    })
-}
-
-fn merge_routers_by_key(routers: &[RouterMetadata]) -> Vec<(String, Vec<&ProcedureMetadata>)> {
-    let mut key_order: Vec<String> = Vec::new();
-    let mut merged: HashMap<String, Vec<&ProcedureMetadata>> = HashMap::new();
-
-    for router in routers {
-        let key = router
-            .alias
-            .clone()
-            .unwrap_or_else(|| to_camel_case(&router.name));
-
-        if !merged.contains_key(&key) {
-            key_order.push(key.clone());
-        }
-
-        merged.entry(key).or_default().extend(&router.procedures);
+fn string_literal(value: &str, single_quotes: bool) -> String {
+    let quoted = serde_json::Value::String(value.to_owned()).to_string();
+    if !single_quotes {
+        return quoted;
     }
-
-    key_order
-        .into_iter()
-        .filter_map(|key| merged.remove(&key).map(|procedures| (key, procedures)))
-        .collect()
+    let contents = quoted[1..quoted.len() - 1].replace('\'', "\\'");
+    format!("'{contents}'")
 }
 
 #[must_use]
@@ -345,6 +236,8 @@ pub fn generate_server_file(routers: &[RouterMetadata]) -> String {
 
 #[cfg(test)]
 mod tests {
+    use super::super::imports::extract_schema_refs;
+    use super::super::routes::to_camel_case;
     use super::*;
     use crate::{ProcedureMetadata, ProcedureType};
 
@@ -396,6 +289,7 @@ mod tests {
         RouterMetadata {
             name: name.to_string(),
             alias: alias.map(std::string::ToString::to_string),
+            mount_path: Vec::new(),
             file_path: std::path::PathBuf::from("test.router.ts"),
             procedures,
         }
@@ -416,10 +310,24 @@ mod tests {
     #[test]
     fn test_to_camel_case() {
         assert_eq!(to_camel_case("UserRouter"), "userRouter");
+        assert_eq!(to_camel_case("1stParty"), "1stParty");
+        assert_eq!(to_camel_case("café"), "cafe");
+        assert_eq!(to_camel_case("user2FA"), "user2Fa");
         assert_eq!(to_camel_case("MyClass"), "myClass");
-        assert_eq!(to_camel_case("ABC"), "aBC");
+        assert_eq!(to_camel_case("ABC"), "abc");
         assert_eq!(to_camel_case("a"), "a");
         assert_eq!(to_camel_case(""), "");
+    }
+
+    #[test]
+    fn test_root_paths_use_camel_case_and_mount_paths_are_literal() {
+        let mut mounted = create_test_router("Procedures", Some("API-admin"), vec![]);
+        mounted.mount_path = vec!["API-events".to_owned(), "CurrentUser".to_owned()];
+        let output = ServerGenerator::new().generate_app_router(&[mounted]);
+
+        assert!(output.contains("apiAdmin: t.router({"));
+        assert!(output.contains("\"API-events\": t.router({"));
+        assert!(output.contains("CurrentUser: t.router({})"));
     }
 
     #[test]
@@ -905,6 +813,7 @@ mod tests {
         let router = RouterMetadata {
             name: String::new(),
             alias: None,
+            mount_path: Vec::new(),
             file_path: std::path::PathBuf::from("test.ts"),
             procedures: vec![],
         };
@@ -1032,7 +941,7 @@ mod tests {
             output_inference: None,
         };
 
-        let refs = ServerGenerator::extract_schema_refs(&procedure);
+        let refs = extract_schema_refs(&procedure);
         assert_eq!(refs.len(), 2);
         assert!(refs.contains(&"InputRef"));
         assert!(refs.contains(&"OutputRef"));
@@ -1051,7 +960,7 @@ mod tests {
             output_inference: None,
         };
 
-        let refs = ServerGenerator::extract_schema_refs(&procedure);
+        let refs = extract_schema_refs(&procedure);
         assert_eq!(refs.len(), 0);
     }
 

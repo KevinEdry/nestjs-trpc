@@ -114,7 +114,7 @@ describe('RouterFactory', () => {
       const result = routerFactory.getRouters();
 
       expect(result).toHaveLength(1);
-      expect(result[0]).toEqual({
+      expect(result[0]).toMatchObject({
         name: 'UserRouter',
         instance: userRouterInstance,
         alias: 'users',
@@ -213,7 +213,8 @@ describe('RouterFactory', () => {
         userRouterInstance,
         'users',
         mockProcedureBuilder,
-        []
+        [],
+        { module: mockModule },
       );
     });
   });

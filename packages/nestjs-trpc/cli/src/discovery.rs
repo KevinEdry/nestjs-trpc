@@ -1,9 +1,20 @@
+mod app;
+mod module_paths;
+mod router_options;
+mod routers;
+mod sources;
+
+use self::app::{discover_registered_providers, RegisteredName, RegisteredRoot};
+use self::sources::{ClassLocation, SourceFiles};
 use crate::error::ConfigError;
+use crate::parser::class::classes;
 use crate::parser::{extract_trpc_options, TsParser};
+use crate::{ParsedFile, RouterMetadata};
 use serde_json::Value;
+use std::collections::HashSet;
 use std::fs;
 use std::path::{Path, PathBuf};
-use tracing::{debug, trace};
+use tracing::{debug, info, trace};
 
 const PACKAGE_JSON: &str = "package.json";
 
@@ -14,6 +25,94 @@ const DEFAULT_CANDIDATE_PATHS: &[&str] = &[
     "lib/app.module.ts",
     "app.module.ts",
 ];
+
+pub(crate) fn discover_routers(
+    parser: &TsParser,
+    router_files: &[PathBuf],
+    entrypoint: Option<&Path>,
+    filter_registered: bool,
+) -> anyhow::Result<(Vec<RouterMetadata>, Vec<ParsedFile>)> {
+    let directory = entrypoint
+        .or_else(|| router_files.first().map(PathBuf::as_path))
+        .and_then(Path::parent);
+    let mut sources = SourceFiles::new(parser, directory);
+    let registered = if let Some(entrypoint) = entrypoint {
+        let file = sources.load(entrypoint)?;
+        discover_registered_providers(&mut sources, &file)?
+    } else {
+        None
+    };
+    let allows_empty = registered
+        .as_ref()
+        .is_some_and(|providers| providers.complete);
+    let mut mount_counts = None;
+    let mut roots = Vec::new();
+    if let Some(registered) = registered {
+        roots = registered.roots;
+        if filter_registered {
+            let matches: HashSet<_> = router_files
+                .iter()
+                .filter_map(|path| path.canonicalize().ok())
+                .collect();
+            roots.retain(|root| matches.contains(&root.location.file_path));
+        }
+        if registered.complete {
+            mount_counts = Some(registered.mount_counts);
+        }
+    }
+    if !allows_empty {
+        let mut seen: HashSet<_> = roots.iter().filter_map(direct_location).cloned().collect();
+        roots.extend(
+            scan_roots(&mut sources, router_files)?
+                .into_iter()
+                .filter(|location| seen.insert(location.clone()))
+                .map(|location| RegisteredRoot {
+                    location,
+                    name: RegisteredName::Class,
+                }),
+        );
+    }
+
+    let (routers, files) = routers::expand_roots(sources, &roots, mount_counts)?;
+    if routers.is_empty() && !allows_empty {
+        anyhow::bail!(
+            "No @Router decorated classes found in {} parsed files.\n\
+            Ensure your router classes are decorated with @Router from 'nestjs-trpc'.",
+            router_files.len()
+        );
+    }
+    Ok((routers, files))
+}
+
+fn direct_location(root: &RegisteredRoot) -> Option<&ClassLocation> {
+    matches!(root.name, RegisteredName::Class).then_some(&root.location)
+}
+
+fn scan_roots(
+    sources: &mut SourceFiles<'_>,
+    router_files: &[PathBuf],
+) -> anyhow::Result<Vec<ClassLocation>> {
+    let mut roots = Vec::new();
+    let mut error_count = 0;
+    for path in router_files {
+        match sources.load(path) {
+            Ok(file) => roots.extend(classes(&file).map(|class| ClassLocation::new(&file, &class))),
+            Err(error) => {
+                error_count += 1;
+                crate::generation::print_parse_error(&error);
+            }
+        }
+    }
+    if error_count > 0 && error_count == router_files.len() {
+        anyhow::bail!("Failed to parse any router files. {error_count} files had syntax errors.");
+    }
+    info!(
+        parsed = router_files.len() - error_count,
+        errors = error_count,
+        "Parsed TypeScript files"
+    );
+    Ok(roots)
+}
 
 pub fn discover_root_module(base_directory: &Path) -> Result<PathBuf, ConfigError> {
     debug!("Starting root module discovery");

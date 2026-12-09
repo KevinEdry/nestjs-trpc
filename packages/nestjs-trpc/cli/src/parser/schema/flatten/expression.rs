@@ -4,6 +4,7 @@ use crate::parser::imports::ResolvedImport;
 use crate::parser::schema::helpers::ZodHelpers;
 use crate::parser::ParsedFile;
 use std::collections::HashMap;
+use swc_common::{BytePos, Spanned};
 use swc_ecma_ast::{Callee, Expr, Prop, PropOrSpread};
 
 impl ZodFlattener<'_> {
@@ -15,13 +16,15 @@ impl ZodFlattener<'_> {
         mut schema: String,
         depth: usize,
     ) -> ZodResult<String> {
-        for property_or_spread in &object_literal.props {
-            schema = self.flatten_object_property(
-                property_or_spread,
+        // Edit from the end to keep the remaining source spans valid.
+        for property in object_literal.props.iter().rev() {
+            self.flatten_object_property(
+                property,
+                object_literal.span.lo,
                 source_file,
                 imports_map,
-                schema,
-                depth,
+                &mut schema,
+                depth + 1,
             )?;
         }
         Ok(schema)
@@ -29,39 +32,43 @@ impl ZodFlattener<'_> {
 
     fn flatten_object_property(
         &mut self,
-        property_or_spread: &PropOrSpread,
+        property: &PropOrSpread,
+        object_start: BytePos,
         source_file: &ParsedFile,
         imports_map: &HashMap<String, ResolvedImport>,
-        mut schema: String,
+        schema: &mut String,
         depth: usize,
-    ) -> ZodResult<String> {
-        let PropOrSpread::Prop(property) = property_or_spread else {
-            return Ok(schema);
+    ) -> ZodResult<()> {
+        let PropOrSpread::Prop(property) = property else {
+            return Ok(());
         };
-        let Prop::KeyValue(key_value) = &**property else {
-            return Ok(schema);
+        let shorthand;
+        let value = match &**property {
+            Prop::Shorthand(identifier) => {
+                shorthand = Expr::Ident(identifier.clone());
+                &shorthand
+            }
+            Prop::KeyValue(property) => &*property.value,
+            _ => return Ok(()),
         };
-
-        let property_text = self.get_source_text(source_file, self.get_key_value_span(key_value));
-        let property_initializer_text =
-            self.get_source_text(source_file, self.get_expression_span(&key_value.value));
-
-        let flattened = self.flatten_expression(
-            &key_value.value,
-            source_file,
-            imports_map,
-            property_initializer_text.clone(),
-            depth + 1,
-        )?;
-
-        if flattened == property_initializer_text {
-            return Ok(schema);
+        let span = value.span();
+        let start = (span.lo - object_start).0 as usize;
+        let end = (span.hi - object_start).0 as usize;
+        let Some(original) = schema.get(start..end) else {
+            return Ok(());
+        };
+        let flattened =
+            self.flatten_expression(value, source_file, imports_map, original.to_owned(), depth)?;
+        if flattened == original {
+            return Ok(());
         }
-
-        let key_text = self.get_property_key_text(&key_value.key, source_file);
-        let new_property_text = format!("{key_text}: {flattened}");
-        schema = schema.replace(&property_text, &new_property_text);
-        Ok(schema)
+        let replacement = if matches!(&**property, Prop::Shorthand(_)) {
+            format!("{original}: {flattened}")
+        } else {
+            flattened
+        };
+        schema.replace_range(start..end, &replacement);
+        Ok(())
     }
 
     pub(super) fn flatten_array(

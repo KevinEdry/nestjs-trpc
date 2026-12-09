@@ -1,3 +1,4 @@
+pub(crate) mod class;
 pub mod context;
 pub mod decorator;
 pub mod imports;

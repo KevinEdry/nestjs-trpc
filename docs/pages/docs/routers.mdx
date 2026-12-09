@@ -112,6 +112,71 @@ The `@Query(){:tsx}` decorator before the `findAll(){:tsx}` method tells **NestJ
 Similar to NestJS providers, we need to register the routers with Nest so that it can perform the injection and type generation. 
 We do this by editing our module file and adding the routers to the `providers` array of the `@Module(){:tsx}` decorator.
 
+#### Mounting procedures from a feature module
+
+A feature module can own a procedure provider and its dependencies. Register the provider once in that module using the default singleton scope. A router in another module can choose where its decorated methods appear in the API.
+
+```typescript filename="users/users.procedures.ts" copy
+import { Injectable } from '@nestjs/common';
+import { Input, Query } from 'nestjs-trpc';
+import { z } from 'zod';
+import { UsersService } from './users.service';
+
+@Injectable()
+export class UsersProcedures {
+  constructor(private readonly users: UsersService) {}
+
+  @Query({
+    input: z.object({ limit: z.number().int().min(1).max(100) }),
+    output: z.array(z.object({ id: z.string(), name: z.string() })),
+  })
+  list(@Input('limit') limit: number) {
+    return this.users.list({ limit });
+  }
+}
+```
+
+```typescript filename="users/users.module.ts" copy
+import { Module } from '@nestjs/common';
+import { UsersProcedures } from './users.procedures';
+import { UsersService } from './users.service';
+
+@Module({ providers: [UsersService, UsersProcedures] })
+export class UsersModule {}
+```
+
+```typescript filename="admin.router.ts" copy
+import { Router } from 'nestjs-trpc';
+import { UsersProcedures } from './users/users.procedures';
+
+@Router({ alias: 'admin', nested: { users: UsersProcedures } })
+export class AdminRouter {}
+```
+
+Import `UsersModule` and register `AdminRouter` in your app module. Nest injects the feature module’s private `UsersService` into `UsersProcedures`. The client can call `client.admin.users.list.query({ limit: 20 })`. The CLI follows the class reference into `users.procedures.ts`.
+
+A plain object such as `reports` below groups children. To add children alongside a provider’s methods, set `procedures` to the provider class and put its child mounts under `nested`. This example assumes `PaidUsersProcedures` is registered in its feature module.
+
+```typescript
+@Router({
+  alias: 'admin',
+  nested: {
+    users: {
+      procedures: UsersProcedures,
+      nested: { paid: PaidUsersProcedures },
+    },
+    reports: { users: UsersProcedures },
+  },
+})
+export class AdminRouter {}
+```
+
+`admin.users.list` and `admin.reports.users.list` call the same `UsersProcedures` instance. Methods on `PaidUsersProcedures` live under `admin.users.paid`. Removing one mount leaves the other available. Removing `AdminRouter` removes both paths.
+
+To publish a standalone route as well, decorate the provider class with `@Router({ alias: 'users' })`. With `UsersModule` still imported, `users.list` stays available after removing `AdminRouter`. Use your Nest module as the CLI entrypoint so generation includes independently registered routers in feature modules.
+
+The CLI reads static module imports, provider registrations, and nested maps. When it encounters dynamic module registrations it also scans files matching the router glob. Use explicit class references and static registrations when the generated API must reflect the removal of a parent registration.
+
 #### Method Decorators
 
 ##### Procedures

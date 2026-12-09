@@ -69,6 +69,7 @@ pub fn run_watch(
     let transformer = extract_transformer_from_watch_module(&root_module_path);
 
     let config = WatchConfig::new(router_pattern, output_path, base_directory.to_path_buf())
+        .with_entrypoint(root_module_path, router_pattern_override.is_some())
         .with_debounce_milliseconds(300)
         .with_verbose(verbose)
         .with_transformer(transformer)

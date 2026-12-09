@@ -1,4 +1,4 @@
-mod barrel;
+pub(crate) mod barrel;
 mod circular;
 mod declarations;
 pub mod module_path;

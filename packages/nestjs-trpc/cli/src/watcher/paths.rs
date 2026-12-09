@@ -29,8 +29,10 @@ pub fn should_watch_path(path: &Path, output_directory: &Path) -> bool {
         return false;
     }
 
-    let has_typescript_extension =
-        path.extension().and_then(|extension| extension.to_str()) == Some("ts");
+    let has_typescript_extension = matches!(
+        path.extension().and_then(|extension| extension.to_str()),
+        Some("ts" | "tsx" | "mts" | "cts")
+    );
 
     if !has_typescript_extension {
         trace!(path = %path.display(), "Skipping non-TypeScript file");

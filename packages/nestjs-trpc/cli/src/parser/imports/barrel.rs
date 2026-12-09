@@ -32,12 +32,24 @@ pub fn find_export_in_barrel_item(
     target_name: &str,
     barrel_directory: &Path,
 ) -> BarrelExportMatch {
+    find_export_with_resolver(item, target_name, |specifier| {
+        is_relative_path(specifier)
+            .then(|| resolve_module_path(barrel_directory, specifier))
+            .flatten()
+    })
+}
+
+pub fn find_export_with_resolver(
+    item: &ModuleItem,
+    target_name: &str,
+    resolve: impl FnOnce(&str) -> Option<PathBuf>,
+) -> BarrelExportMatch {
     match item {
         ModuleItem::ModuleDecl(ModuleDecl::ExportNamed(export_named)) => {
-            find_in_named_export(export_named, target_name, barrel_directory)
+            find_in_named_export(export_named, target_name, resolve)
         }
         ModuleItem::ModuleDecl(ModuleDecl::ExportAll(export_all)) => {
-            find_in_star_export(export_all, barrel_directory)
+            find_in_star_export(export_all, resolve)
         }
         _ => BarrelExportMatch::None,
     }
@@ -46,18 +58,17 @@ pub fn find_export_in_barrel_item(
 fn find_in_named_export(
     export_named: &swc_ecma_ast::NamedExport,
     target_name: &str,
-    barrel_directory: &Path,
+    resolve: impl FnOnce(&str) -> Option<PathBuf>,
 ) -> BarrelExportMatch {
+    if export_named.type_only {
+        return BarrelExportMatch::None;
+    }
     let Some(source) = &export_named.src else {
         return BarrelExportMatch::None;
     };
 
     let module_specifier = source.value.to_string_lossy().into_owned();
-    if !is_relative_path(&module_specifier) {
-        return BarrelExportMatch::None;
-    }
-
-    let Some(resolved_path) = resolve_module_path(barrel_directory, &module_specifier) else {
+    let Some(resolved_path) = resolve(&module_specifier) else {
         return BarrelExportMatch::None;
     };
 
@@ -70,14 +81,13 @@ fn find_in_named_export(
 
 fn find_in_star_export(
     export_all: &swc_ecma_ast::ExportAll,
-    barrel_directory: &Path,
+    resolve: impl FnOnce(&str) -> Option<PathBuf>,
 ) -> BarrelExportMatch {
-    let module_specifier = export_all.src.value.to_string_lossy().into_owned();
-    if !is_relative_path(&module_specifier) {
+    if export_all.type_only {
         return BarrelExportMatch::None;
     }
-
-    let Some(resolved_path) = resolve_module_path(barrel_directory, &module_specifier) else {
+    let module_specifier = export_all.src.value.to_string_lossy().into_owned();
+    let Some(resolved_path) = resolve(&module_specifier) else {
         return BarrelExportMatch::None;
     };
 
@@ -95,7 +105,13 @@ fn match_named_export_specifier(
     target_name: &str,
     resolved_path: &Path,
 ) -> Option<BarrelExport> {
-    let ExportSpecifier::Named(ExportNamedSpecifier { orig, exported, .. }) = specifier else {
+    let ExportSpecifier::Named(ExportNamedSpecifier {
+        orig,
+        exported,
+        is_type_only: false,
+        ..
+    }) = specifier
+    else {
         return None;
     };
 
@@ -122,7 +138,7 @@ fn match_named_export_specifier(
     })
 }
 
-fn get_module_export_name(name: &ModuleExportName) -> String {
+pub fn get_module_export_name(name: &ModuleExportName) -> String {
     match name {
         ModuleExportName::Ident(identifier) => identifier.sym.to_string(),
         ModuleExportName::Str(string) => string.value.to_string_lossy().into_owned(),

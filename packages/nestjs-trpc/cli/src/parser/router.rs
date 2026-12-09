@@ -1,10 +1,7 @@
-use crate::parser::ParsedFile;
-use std::path::{Path, PathBuf};
-use swc_ecma_ast::{
-    CallExpr, Callee, Class, Decl, Decorator, Expr, ExprOrSpread, Lit, ModuleDecl, ModuleItem,
-    ObjectLit, Prop, PropName, PropOrSpread, Stmt,
-};
-use tracing::{debug, trace};
+use super::class::{class_decorator, classes, decorator_options, object_value};
+use super::ParsedFile;
+use std::path::PathBuf;
+use swc_ecma_ast::{Expr, Lit};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum RouterExportKind {
@@ -16,11 +13,8 @@ pub enum RouterExportKind {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct RouterInfo {
     pub class_name: String,
-
     pub alias: Option<String>,
-
     pub file_path: PathBuf,
-
     pub export_kind: RouterExportKind,
 }
 
@@ -33,216 +27,33 @@ impl RouterParser {
         Self
     }
 
+    #[must_use]
     pub fn extract_routers(&self, parsed_file: &ParsedFile) -> Vec<RouterInfo> {
-        debug!(path = ?parsed_file.file_path, "Extracting routers from file");
-
-        let routers: Vec<RouterInfo> = parsed_file
-            .module
-            .body
-            .iter()
-            .filter_map(|item| {
-                let router_info = Self::extract_router_from_item(item, &parsed_file.file_path)?;
-                debug!(
-                    class = %router_info.class_name,
-                    alias = ?router_info.alias,
-                    "Found router class"
-                );
-                Some(router_info)
+        classes(parsed_file)
+            .filter_map(|class| {
+                let decorator = class_decorator(class.body, "Router")?;
+                Some(RouterInfo {
+                    class_name: class.name.to_string(),
+                    alias: router_alias(decorator),
+                    file_path: parsed_file.file_path.clone(),
+                    export_kind: class.export_kind,
+                })
             })
-            .collect();
-
-        debug!(
-            path = ?parsed_file.file_path,
-            count = routers.len(),
-            "Extracted routers"
-        );
-
-        routers
-    }
-
-    fn extract_router_from_item(item: &ModuleItem, file_path: &Path) -> Option<RouterInfo> {
-        match item {
-            ModuleItem::ModuleDecl(ModuleDecl::ExportDecl(export_declaration)) => {
-                Self::extract_from_export_declaration(&export_declaration.decl, file_path)
-            }
-            ModuleItem::Stmt(Stmt::Decl(Decl::Class(class_declaration))) => {
-                Self::extract_router_from_class(
-                    &class_declaration.ident.sym,
-                    &class_declaration.class,
-                    file_path,
-                    RouterExportKind::None,
-                )
-            }
-            ModuleItem::ModuleDecl(ModuleDecl::ExportDefaultDecl(export_default)) => {
-                Self::extract_from_default_export(&export_default.decl, file_path)
-            }
-            _ => None,
-        }
-    }
-
-    fn extract_from_export_declaration(declaration: &Decl, file_path: &Path) -> Option<RouterInfo> {
-        let Decl::Class(class_declaration) = declaration else {
-            return None;
-        };
-
-        Self::extract_router_from_class(
-            &class_declaration.ident.sym,
-            &class_declaration.class,
-            file_path,
-            RouterExportKind::Named,
-        )
-    }
-
-    fn extract_from_default_export(
-        declaration: &swc_ecma_ast::DefaultDecl,
-        file_path: &Path,
-    ) -> Option<RouterInfo> {
-        let swc_ecma_ast::DefaultDecl::Class(class_expression) = declaration else {
-            return None;
-        };
-
-        let class_name = class_expression.ident.as_ref().map_or_else(
-            || "default".to_string(),
-            |identifier| identifier.sym.to_string(),
-        );
-
-        Self::extract_router_from_class(
-            &class_name,
-            &class_expression.class,
-            file_path,
-            RouterExportKind::Default,
-        )
-    }
-
-    fn extract_router_from_class(
-        class_name: &str,
-        class: &Class,
-        file_path: &Path,
-        export_kind: RouterExportKind,
-    ) -> Option<RouterInfo> {
-        trace!(class = %class_name, "Checking class for @Router decorator");
-
-        class
-            .decorators
-            .iter()
-            .find_map(Self::extract_router_decorator_info)
-            .map(|alias| RouterInfo {
-                class_name: class_name.to_string(),
-                alias,
-                file_path: file_path.to_path_buf(),
-                export_kind,
-            })
-    }
-
-    #[allow(clippy::option_option)] // Intentional: None=not Router, Some(None)=no alias, Some(Some)=alias
-    fn extract_router_decorator_info(decorator: &Decorator) -> Option<Option<String>> {
-        match &*decorator.expr {
-            Expr::Call(call_expr) => Self::extract_from_call_expr(call_expr),
-            Expr::Ident(ident) if ident.sym.as_ref() == "Router" => {
-                trace!("Found @Router decorator without arguments");
-                Some(None)
-            }
-            _ => None,
-        }
-    }
-
-    #[allow(clippy::option_option)]
-    fn extract_from_call_expr(call_expression: &CallExpr) -> Option<Option<String>> {
-        let is_router_call = Self::is_router_callee(&call_expression.callee);
-
-        if !is_router_call {
-            return None;
-        }
-
-        trace!("Found @Router() call expression");
-
-        if call_expression.args.is_empty() {
-            return Some(None);
-        }
-
-        let first_argument = &call_expression.args[0];
-        Some(Self::extract_alias_from_argument(first_argument))
-    }
-
-    fn is_router_callee(callee: &Callee) -> bool {
-        let Callee::Expr(expression) = callee else {
-            return false;
-        };
-
-        let Expr::Ident(identifier) = &**expression else {
-            return false;
-        };
-
-        identifier.sym.as_ref() == "Router"
-    }
-
-    fn extract_alias_from_argument(argument: &ExprOrSpread) -> Option<String> {
-        let Expr::Object(object_literal) = &*argument.expr else {
-            return None;
-        };
-
-        Self::extract_alias_from_object(object_literal)
-    }
-
-    fn extract_alias_from_object(object: &ObjectLit) -> Option<String> {
-        object
-            .props
-            .iter()
-            .filter_map(extract_property_box)
-            .find_map(extract_alias_from_property)
+            .collect()
     }
 }
 
-fn extract_property_box(property_or_spread: &PropOrSpread) -> Option<&Prop> {
-    let PropOrSpread::Prop(property) = property_or_spread else {
-        return None;
-    };
-    Some(property)
+pub(crate) fn router_alias(decorator: &Expr) -> Option<String> {
+    router_alias_value(object_value(decorator_options(decorator)?, "alias")?)
 }
 
-fn extract_alias_from_property(property: &Prop) -> Option<String> {
-    match property {
-        Prop::KeyValue(key_value) => extract_alias_from_key_value(key_value),
-        Prop::Shorthand(identifier) if identifier.sym.as_ref() == "alias" => {
-            trace!("Found shorthand alias property (variable reference)");
-            None
+pub(crate) fn router_alias_value(expression: &Expr) -> Option<String> {
+    match expression {
+        Expr::Lit(Lit::Str(alias)) => Some(alias.value.to_string_lossy().into_owned()),
+        Expr::Tpl(template) if template.exprs.is_empty() && template.quasis.len() == 1 => {
+            Some(template.quasis[0].raw.to_string())
         }
         _ => None,
-    }
-}
-
-fn extract_alias_from_key_value(key_value: &swc_ecma_ast::KeyValueProp) -> Option<String> {
-    let is_alias_key = is_alias_key(&key_value.key);
-    if !is_alias_key {
-        return None;
-    }
-    extract_string_value(&key_value.value)
-}
-
-fn is_alias_key(key: &PropName) -> bool {
-    match key {
-        PropName::Ident(ident) => &*ident.sym == "alias",
-        PropName::Str(s) => &*s.value.to_string_lossy() == "alias",
-        _ => false,
-    }
-}
-
-fn extract_string_value(expr: &Expr) -> Option<String> {
-    match expr {
-        Expr::Lit(Lit::Str(s)) => {
-            let value = s.value.to_string_lossy().into_owned();
-            trace!(alias = %value, "Extracted alias value");
-            Some(value)
-        }
-        Expr::Tpl(tpl) if tpl.exprs.is_empty() && tpl.quasis.len() == 1 => {
-            let value = tpl.quasis[0].raw.to_string();
-            trace!(alias = %value, "Extracted alias from template literal");
-            Some(value)
-        }
-        _ => {
-            trace!("Alias is not a string literal");
-            None
-        }
     }
 }
 

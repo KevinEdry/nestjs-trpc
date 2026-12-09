@@ -1,6 +1,7 @@
+use super::class::classes;
 use super::{DecoratorParser, ParsedFile};
 use crate::ProcedureMetadata;
-use swc_ecma_ast::{Class, ClassMember, Decl, ModuleDecl, ModuleItem, Stmt};
+use swc_ecma_ast::{Class, ClassMember};
 
 #[must_use]
 pub fn extract_procedures_from_class(
@@ -8,72 +9,11 @@ pub fn extract_procedures_from_class(
     class_name: &str,
     decorator_parser: &DecoratorParser,
 ) -> Vec<ProcedureMetadata> {
-    let Some(class) = find_class_by_name(&parsed_file.module.body, class_name) else {
+    let Some(class) = classes(parsed_file).find(|class| class.name == class_name) else {
         return Vec::new();
     };
 
-    extract_procedures_from_class_body(class, decorator_parser, parsed_file)
-}
-
-fn find_class_by_name<'a>(body: &'a [ModuleItem], target_name: &str) -> Option<&'a Class> {
-    body.iter()
-        .find_map(|item| match_class_in_item(item, target_name))
-}
-
-fn match_class_in_item<'a>(item: &'a ModuleItem, target_name: &str) -> Option<&'a Class> {
-    match item {
-        ModuleItem::ModuleDecl(ModuleDecl::ExportDecl(export_declaration)) => {
-            match_exported_class(&export_declaration.decl, target_name)
-        }
-        ModuleItem::Stmt(Stmt::Decl(Decl::Class(class_declaration))) => {
-            match_class_declaration(class_declaration, target_name)
-        }
-        ModuleItem::ModuleDecl(ModuleDecl::ExportDefaultDecl(export_default)) => {
-            match_default_exported_class(&export_default.decl, target_name)
-        }
-        _ => None,
-    }
-}
-
-fn match_exported_class<'a>(declaration: &'a Decl, target_name: &str) -> Option<&'a Class> {
-    let Decl::Class(class_declaration) = declaration else {
-        return None;
-    };
-
-    match_class_declaration(class_declaration, target_name)
-}
-
-fn match_class_declaration<'a>(
-    class_declaration: &'a swc_ecma_ast::ClassDecl,
-    target_name: &str,
-) -> Option<&'a Class> {
-    let class_matches = class_declaration.ident.sym.as_ref() == target_name;
-
-    if !class_matches {
-        return None;
-    }
-
-    Some(&class_declaration.class)
-}
-
-fn match_default_exported_class<'a>(
-    declaration: &'a swc_ecma_ast::DefaultDecl,
-    target_name: &str,
-) -> Option<&'a Class> {
-    let swc_ecma_ast::DefaultDecl::Class(class_expression) = declaration else {
-        return None;
-    };
-
-    let class_matches = class_expression
-        .ident
-        .as_ref()
-        .is_some_and(|identifier| identifier.sym.as_ref() == target_name);
-
-    if !class_matches {
-        return None;
-    }
-
-    Some(&class_expression.class)
+    extract_procedures_from_class_body(class.body, decorator_parser, parsed_file)
 }
 
 fn extract_procedures_from_class_body(

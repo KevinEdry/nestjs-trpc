@@ -1,5 +1,18 @@
 import { SetMetadata } from '@nestjs/common';
+import type { Type } from '@nestjs/common';
 import { ROUTER_METADATA_KEY } from '../trpc.constants';
+
+export interface NestedRouterMap {
+  [key: string]:
+    | Type<unknown>
+    | NestedRouterMap
+    | { procedures: Type<unknown>; nested?: NestedRouterMap };
+}
+
+export interface RouterOptions {
+  alias?: string;
+  nested?: NestedRouterMap;
+}
 
 /**
  * Decorator that marks a class as a TRPC router that can receive inbound
@@ -12,11 +25,12 @@ import { ROUTER_METADATA_KEY } from '../trpc.constants';
  *
  * @param {object} args configuration object specifying:
  * - `alias` - string that defines a router alias. The alias is used both in the auto schema file generation, and for the actual api access.
+ * - `nested` - map of public route names to procedure providers or nested route groups.
  *
  * @see [Routers](https://nestjs-trpc.io/docs/routers)
  *
  * @publicApi
  */
-export function Router(args?: { alias?: string }): ClassDecorator {
-  return SetMetadata(ROUTER_METADATA_KEY, { alias: args?.alias });
+export function Router(args?: RouterOptions): ClassDecorator {
+  return SetMetadata(ROUTER_METADATA_KEY, { alias: args?.alias, ...args });
 }

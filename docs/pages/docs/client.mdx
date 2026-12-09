@@ -116,6 +116,13 @@ If the input or output Zod schema couldn't be flattened when generating the `App
 
 A client knows the procedures that are available in your API, and their inputs and outputs. It uses this information to give you autocomplete on your queries and mutations, correctly type the returned data, and show errors if you are writing requests that don't match the shape of your backend.
 
+A nested provider uses the keys declared in the router’s `nested` map. With the [users provider mounted under `admin`](/docs/routers#mounting-procedures-from-a-feature-module), the generated `AppRouter` types both the input and the result:
+
+```typescript
+const users = await client.admin.users.list.query({ limit: 20 });
+// users: { id: string; name: string }[]
+```
+
 <Cards>
     <Card icon={<TrpcIcon width={50} height={50}/>} title={"React Query Integration"} href={"https://trpc.io/docs/client/react"} rel={"nofollow"} arrow/>
     <Card icon={<TrpcIcon width={50} height={50}/>} title={"Next.js Integration"} href={"https://trpc.io/docs/client/nextjs"} rel={"nofollow"} arrow/>

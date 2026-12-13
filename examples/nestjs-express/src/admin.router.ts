@@ -5,7 +5,10 @@ import { ProtectedMiddleware } from './protected.middleware';
 @Router({
   alias: 'admin',
   nested: {
-    accounts: AccountsProcedures,
+    accounts: {
+      procedures: AccountsProcedures,
+      nested: { archived: AccountsProcedures },
+    },
     support: { accounts: AccountsProcedures },
   },
 })

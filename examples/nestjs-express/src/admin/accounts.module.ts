@@ -1,9 +1,14 @@
 import { Module } from '@nestjs/common';
 import { UserService } from '../user.service';
-import { AccountsMiddleware } from './accounts.middleware';
+import { AccountsMiddleware, RenameMiddleware } from './accounts.middleware';
 import { AccountsProcedures } from './accounts.procedures';
 
 @Module({
-  providers: [AccountsProcedures, AccountsMiddleware, UserService],
+  providers: [
+    AccountsProcedures,
+    AccountsMiddleware,
+    RenameMiddleware,
+    UserService,
+  ],
 })
 export class AccountsModule {}

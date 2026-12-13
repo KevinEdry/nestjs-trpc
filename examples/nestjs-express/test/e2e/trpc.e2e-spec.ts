@@ -75,6 +75,23 @@ describe('tRPC Integration (e2e)', () => {
       });
     });
 
+    it('serves the procedures and children of a { procedures, nested } level', async () => {
+      await getAccounts('admin.accounts.list');
+      await getAccounts('admin.accounts.archived.list');
+    });
+
+    it('runs a mutation with input through a mount, procedure middleware last', async () => {
+      const response = await request(app.getHttpServer())
+        .post('/trpc/admin.accounts.rename')
+        .send({ name: '  Ada  ' })
+        .expect(200);
+
+      expect(response.body.result.data).toEqual({
+        name: 'Ada',
+        middlewares: ['admin', 'accounts', 'rename'],
+      });
+    });
+
     it('does not serve a mounted provider at the root', async () => {
       await request(app.getHttpServer())
         .get('/trpc/accountsProcedures.list')

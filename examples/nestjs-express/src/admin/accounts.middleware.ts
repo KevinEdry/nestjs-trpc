@@ -9,3 +9,11 @@ export class AccountsMiddleware implements TRPCMiddleware {
     return opts.next({ ctx: { middlewares } });
   }
 }
+
+@Injectable()
+export class RenameMiddleware implements TRPCMiddleware {
+  use(opts: MiddlewareOptions<{ middlewares?: Array<string> }>) {
+    const middlewares = [...(opts.ctx.middlewares ?? []), 'rename'];
+    return opts.next({ ctx: { middlewares } });
+  }
+}

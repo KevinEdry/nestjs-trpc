@@ -94,10 +94,6 @@ export class ProcedureFactory {
         procedureBuilder,
         uniqueMiddlewares,
       );
-      const routerInstance = this.moduleRef.get(instance.constructor, {
-        strict: false,
-      });
-
       serializedProcedures[name] = this.createSerializedProcedure(
         procedureInstance,
         name,
@@ -105,7 +101,7 @@ export class ProcedureFactory {
         output,
         meta,
         type,
-        routerInstance,
+        instance,
         params,
       );
 

@@ -68,6 +68,27 @@ describe('RouterFactory nested procedures', () => {
     await expect(caller.admin.users.list()).resolves.toEqual(['list']);
   });
 
+  it('serves the instance Nest resolved for a provider with useClass', async () => {
+    @Injectable()
+    class OverrideUsersProcedures extends PaidUsersProcedures {
+      list() {
+        return 'override';
+      }
+    }
+
+    @Router({ alias: 'admin', nested: { users: PaidUsersProcedures } })
+    class AdminRouter {}
+
+    const { caller } = await serialize({
+      providers: [
+        AdminRouter,
+        { provide: PaidUsersProcedures, useClass: OverrideUsersProcedures },
+      ],
+    });
+
+    await expect(caller.admin.users.list()).resolves.toBe('override');
+  });
+
   it('nests groups recursively and gives an expanded level its own procedures', async () => {
     @Router({
       alias: 'admin',

@@ -101,6 +101,10 @@ pub struct ProcedureMetadata {
 pub struct OutputInference {
     pub router_class_name: String,
     pub router_file_path: std::path::PathBuf,
+    /// Name the generated file imports the class under. It differs from
+    /// `router_class_name` when classes of the same name from other files are
+    /// also imported.
+    pub local_name: String,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

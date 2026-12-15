@@ -245,6 +245,7 @@ fn load_provider(
             procedure.output_inference = Some(OutputInference {
                 router_class_name: reference.class_name.clone(),
                 router_file_path: reference.file_path.clone(),
+                local_name: reference.class_name.clone(),
             });
         }
     }

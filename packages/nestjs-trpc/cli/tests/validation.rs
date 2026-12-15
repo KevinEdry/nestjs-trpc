@@ -424,6 +424,11 @@ fn validate_nested_keys_that_are_not_identifiers_compile() {
 }
 
 #[test]
+fn validate_same_named_mounted_classes_keep_their_own_types() {
+    generate_and_validate_typescript("nested-same-name");
+}
+
+#[test]
 fn validate_output_inference_compiles() {
     generate_and_validate_typescript("output-inference");
 }

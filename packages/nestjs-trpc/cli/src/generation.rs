@@ -46,6 +46,7 @@ pub fn run_generation(
         &typescript_parser,
         base_directory,
     )?;
+    disambiguate_inference_names(&mut routers);
     let schema_locations =
         build_schema_locations(&typescript_parser, &parsed_files, base_directory);
     ensure_parser_functions_are_importable(&routers, &parsed_files)?;
@@ -234,6 +235,33 @@ fn extract_routers(parsed_files: &[ParsedFile]) -> Result<Vec<RouterMetadata>> {
     Ok(routers)
 }
 
+/// Gives each class that output inference imports its own local name, so two
+/// classes of the same name from different files don't share one import.
+fn disambiguate_inference_names(routers: &mut [RouterMetadata]) {
+    let mut files_by_class: HashMap<String, Vec<PathBuf>> = HashMap::new();
+    let inferences = routers
+        .iter_mut()
+        .flat_map(|router| &mut router.procedures)
+        .filter_map(|procedure| procedure.output_inference.as_mut());
+
+    for inference in inferences {
+        let files = files_by_class
+            .entry(inference.router_class_name.clone())
+            .or_default();
+        let index = files
+            .iter()
+            .position(|file| *file == inference.router_file_path)
+            .unwrap_or_else(|| {
+                files.push(inference.router_file_path.clone());
+                files.len() - 1
+            });
+        // ponytail: `Class_2` could clash with a real class of that name; pick a free name if it ever does.
+        if index > 0 {
+            inference.local_name = format!("{}_{}", inference.router_class_name, index + 1);
+        }
+    }
+}
+
 fn apply_output_inference(procedures: &mut [ProcedureMetadata], router_info: &RouterInfo) {
     if router_info.export_kind != RouterExportKind::Named {
         return;
@@ -247,6 +275,7 @@ fn apply_output_inference(procedures: &mut [ProcedureMetadata], router_info: &Ro
         procedure.output_inference = Some(OutputInference {
             router_class_name: router_info.class_name.clone(),
             router_file_path: router_info.file_path.clone(),
+            local_name: router_info.class_name.clone(),
         });
     }
 }

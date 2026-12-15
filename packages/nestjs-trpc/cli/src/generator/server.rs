@@ -268,7 +268,7 @@ impl ServerGenerator {
         } else {
             '"'
         };
-        let class_name = &inference.router_class_name;
+        let class_name = &inference.local_name;
         let method_name = &procedure.name;
 
         format!("unknown as Awaited<ReturnType<{class_name}[{quote}{method_name}{quote}]>>")
@@ -334,17 +334,18 @@ impl ServerGenerator {
             return;
         }
 
-        let mut type_locations: HashMap<String, PathBuf> = HashMap::new();
-        for inference in &inferences {
-            type_locations
-                .entry(inference.router_class_name.clone())
-                .or_insert_with(|| inference.router_file_path.clone());
-        }
+        let specifiers: Vec<String> = inferences
+            .iter()
+            .map(|inference| import_specifier(inference))
+            .collect();
+        let type_locations: HashMap<String, PathBuf> = specifiers
+            .iter()
+            .zip(&inferences)
+            .map(|(specifier, inference)| (specifier.clone(), inference.router_file_path.clone()))
+            .collect();
 
         let type_imports = self.static_generator.generate_type_imports(
-            inferences
-                .iter()
-                .map(|inference| inference.router_class_name.as_str()),
+            specifiers.iter().map(String::as_str),
             &type_locations,
             output_file_path,
         );
@@ -353,6 +354,17 @@ impl ServerGenerator {
             output.push_str(&type_imports);
         }
     }
+}
+
+/// `Class`, or `Class as Local` when the class is imported under another name.
+fn import_specifier(inference: &OutputInference) -> String {
+    if inference.local_name == inference.router_class_name {
+        return inference.local_name.clone();
+    }
+    format!(
+        "{} as {}",
+        inference.router_class_name, inference.local_name
+    )
 }
 
 fn to_camel_case(s: &str) -> String {
@@ -439,6 +451,7 @@ mod tests {
             output_inference: Some(OutputInference {
                 router_class_name: router_class_name.to_string(),
                 router_file_path: std::path::PathBuf::from(router_file_path),
+                local_name: router_class_name.to_string(),
             }),
         }
     }

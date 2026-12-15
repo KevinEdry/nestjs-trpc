@@ -1,6 +1,7 @@
 //! Loads the procedure providers that `@Router({ nested })` mounts, so the
 //! generated `AppRouter` has the same tree as the runtime.
 
+use std::collections::HashMap;
 use std::fs;
 use std::path::{Path, PathBuf};
 
@@ -24,13 +25,30 @@ pub fn load_mounted_providers(
     parser: &TsParser,
     base_directory: &Path,
 ) -> Result<()> {
-    let mut resolver = ImportResolver::new(parser);
+    if routers.iter().all(|router| router.nested.is_empty()) {
+        return Ok(());
+    }
 
-    for router in routers.iter_mut() {
-        let Some(source_file) = parsed_files
-            .iter()
-            .find(|file| file.file_path == router.file_path)
-        else {
+    let mut resolver = ImportResolver::new(parser);
+    let files_by_path: HashMap<&Path, &ParsedFile> = parsed_files
+        .iter()
+        .map(|file| (file.file_path.as_path(), file))
+        .collect();
+    let known_files: HashMap<PathBuf, PathBuf> = parsed_files
+        .iter()
+        .filter_map(|file| {
+            Some((
+                fs::canonicalize(&file.file_path).ok()?,
+                file.file_path.clone(),
+            ))
+        })
+        .collect();
+
+    for router in routers
+        .iter_mut()
+        .filter(|router| !router.nested.is_empty())
+    {
+        let Some(source_file) = files_by_path.get(router.file_path.as_path()) else {
             continue;
         };
         let mut nested = std::mem::take(&mut router.nested);
@@ -38,10 +56,7 @@ pub fn load_mounted_providers(
             source_file,
             resolver: &mut resolver,
             base_directory,
-            known_files: parsed_files
-                .iter()
-                .map(|file| file.file_path.clone())
-                .collect(),
+            known_files: &known_files,
         };
         let path = vec![router.alias.clone().unwrap_or_else(|| router.name.clone())];
         resolve_routes(&mut nested, &path, &mut context)?;
@@ -69,7 +84,8 @@ struct ResolveContext<'a, 'b> {
     source_file: &'a ParsedFile,
     resolver: &'a mut ImportResolver<'b>,
     base_directory: &'a Path,
-    known_files: Vec<PathBuf>,
+    /// The scanner's spelling of each parsed file, by canonical path.
+    known_files: &'a HashMap<PathBuf, PathBuf>,
 }
 
 fn resolve_routes(
@@ -123,13 +139,14 @@ fn find_declaration(
     // Keep the scanner's spelling of a path, so a provider that also has its
     // own `@Router` matches that router.
     let declaring = fs::canonicalize(&resolved.source_file).ok()?;
-    let known = context
+    let file_path = context
         .known_files
-        .iter()
-        .find(|path| fs::canonicalize(path).ok().as_ref() == Some(&declaring));
+        .get(&declaring)
+        .cloned()
+        .unwrap_or(declaring);
     Some(ClassReference {
         class_name: resolved.name,
-        file_path: known.cloned().unwrap_or(declaring),
+        file_path,
     })
 }
 

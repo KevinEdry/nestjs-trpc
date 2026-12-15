@@ -255,7 +255,7 @@ fn disambiguate_inference_names(routers: &mut [RouterMetadata]) {
                 files.push(inference.router_file_path.clone());
                 files.len() - 1
             });
-        // ponytail: `Class_2` could clash with a real class of that name; pick a free name if it ever does.
+        // `Class_2` could clash with a real class of that name; pick a free name if it ever does.
         if index > 0 {
             inference.local_name = format!("{}_{}", inference.router_class_name, index + 1);
         }

@@ -198,7 +198,7 @@ fn resolve_specifier(source_directory: &Path, specifier: &str) -> Option<PathBuf
     resolve_path_alias(source_directory, specifier)
 }
 
-// ponytail: `paths` resolve against the nearest tsconfig.json (or its baseUrl),
+// `paths` resolve against the nearest tsconfig.json (or its baseUrl),
 // even when they come from a config it extends in another folder.
 fn resolve_path_alias(source_directory: &Path, specifier: &str) -> Option<PathBuf> {
     let config_directory = source_directory

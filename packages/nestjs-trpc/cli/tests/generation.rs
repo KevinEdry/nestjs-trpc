@@ -108,6 +108,148 @@ fn non_exported_router_falls_back_to_any() {
 }
 
 #[test]
+fn snapshot_nested_mounts() {
+    let output = run_generation_on_fixture("nested-mounts");
+    assert_snapshot!("nested_mounts", output);
+}
+
+#[test]
+fn nested_mount_removed_from_its_router_disappears_from_the_output() {
+    let project = TempDir::new().expect("Failed to create temp directory");
+    copy_directory(&fixtures_directory().join("nested-mounts"), project.path());
+    let admin_router = project.path().join("src/admin.router.ts");
+    let output_path = project.path().join("generated");
+
+    let generate = || {
+        run_generation(project.path(), &output_path, "**/*.router.ts", None, false)
+            .expect("Generation failed");
+        fs::read_to_string(output_path.join("server.ts")).expect("Failed to read server.ts")
+    };
+
+    assert!(generate().contains("paid: t.router("));
+
+    let source = fs::read_to_string(&admin_router).unwrap();
+    fs::write(
+        &admin_router,
+        source.replace(", nested: { paid: PaidUsersProcedures }", ""),
+    )
+    .unwrap();
+
+    let output = generate();
+    assert!(!output.contains("paid: t.router("));
+    assert!(output.contains("users: t.router("));
+}
+
+#[test]
+fn nested_mounts_resolve_local_renamed_and_exact_alias_imports() {
+    let project = TempDir::new().expect("Failed to create temp directory");
+    let write = |name: &str, content: &str| fs::write(project.path().join(name), content).unwrap();
+    write(
+        "tsconfig.json",
+        r##"{ "compilerOptions": { "paths": { "#billing": ["./billing.procedures"] } } }"##,
+    );
+    write(
+        "users.procedures.ts",
+        "import { Query } from 'nestjs-trpc';\nexport class UsersProcedures {\n  @Query()\n  list() {\n    return [];\n  }\n}\n",
+    );
+    write(
+        "billing.procedures.ts",
+        "import { Query } from 'nestjs-trpc';\nexport class BillingProcedures {\n  @Query()\n  total() {\n    return 0;\n  }\n}\n",
+    );
+    write(
+        "admin.router.ts",
+        "import { Query, Router } from 'nestjs-trpc';\nimport { UsersProcedures as Users } from './users.procedures';\nimport { BillingProcedures } from '#billing';\n\nclass AuditProcedures {\n  @Query()\n  log() {\n    return [];\n  }\n}\n\n@Router({ alias: 'admin', nested: { users: Users, billing: BillingProcedures, audit: AuditProcedures } })\nexport class AdminRouter {}\n",
+    );
+
+    let output_path = project.path().join("generated");
+    run_generation(project.path(), &output_path, "**/*.router.ts", None, false)
+        .expect("Generation failed");
+    let output = fs::read_to_string(output_path.join("server.ts")).unwrap();
+
+    for mount in [
+        "users: t.router({\n      list:",
+        "billing: t.router({\n      total:",
+        "audit: t.router({\n      log:",
+    ] {
+        assert!(output.contains(mount), "missing {mount:?} in:\n{output}");
+    }
+}
+
+#[test]
+fn nested_mount_of_an_unresolvable_class_names_its_path() {
+    let project = TempDir::new().expect("Failed to create temp directory");
+    fs::write(
+        project.path().join("admin.router.ts"),
+        "import { Router } from 'nestjs-trpc';\nimport { UsersProcedures } from 'users-package';\n\n@Router({ alias: 'admin', nested: { users: UsersProcedures } })\nexport class AdminRouter {}\n",
+    )
+    .unwrap();
+
+    let error = run_generation(
+        project.path(),
+        &project.path().join("generated"),
+        "**/*.router.ts",
+        None,
+        false,
+    )
+    .unwrap_err();
+
+    assert!(error
+        .to_string()
+        .contains("Could not find the class UsersProcedures mounted at \"admin.users\""));
+}
+
+#[test]
+fn nested_map_the_cli_cannot_read_fails_generation_with_the_expression() {
+    for (nested, expression) in [
+        ("mounts", "mounts"),
+        ("{ users: mounts.users }", "mounts.users"),
+        ("{ ...mounts }", "...mounts"),
+        (
+            "{ users: { procedures: UsersProcedures, nested: mounts } }",
+            "mounts",
+        ),
+    ] {
+        let project = TempDir::new().expect("Failed to create temp directory");
+        fs::write(
+            project.path().join("admin.router.ts"),
+            format!(
+                "import {{ Router }} from 'nestjs-trpc';\nimport {{ UsersProcedures }} from './users';\n\nconst mounts = {{ users: UsersProcedures }};\n\n@Router({{ alias: 'admin', nested: {nested} }})\nexport class AdminRouter {{}}\n"
+            ),
+        )
+        .unwrap();
+
+        let error = run_generation(
+            project.path(),
+            &project.path().join("generated"),
+            "**/*.router.ts",
+            None,
+            false,
+        )
+        .unwrap_err()
+        .to_string();
+
+        assert!(error.contains("admin.router.ts"), "{error}");
+        assert!(
+            error.contains(&format!("AdminRouter uses `{expression}`")),
+            "{error}"
+        );
+    }
+}
+
+fn copy_directory(source: &std::path::Path, target: &std::path::Path) {
+    for entry in fs::read_dir(source).unwrap() {
+        let entry = entry.unwrap();
+        let destination = target.join(entry.file_name());
+        if entry.file_type().unwrap().is_dir() {
+            fs::create_dir_all(&destination).unwrap();
+            copy_directory(&entry.path(), &destination);
+        } else {
+            fs::copy(entry.path(), destination).unwrap();
+        }
+    }
+}
+
+#[test]
 fn snapshot_path_aliases() {
     let output = run_generation_on_fixture("path-aliases");
     assert_snapshot!("path_aliases", output);

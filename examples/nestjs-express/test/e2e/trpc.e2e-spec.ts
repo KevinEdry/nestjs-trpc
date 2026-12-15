@@ -52,4 +52,50 @@ describe('tRPC Integration (e2e)', () => {
       expect(response.body).toHaveProperty('error');
     });
   });
+
+  describe('nested procedures', () => {
+    const getAccounts = (path: string) =>
+      request(app.getHttpServer()).get(`/trpc/${path}`).expect(200);
+
+    it('serves one provider instance at every mounted path', async () => {
+      const first = await getAccounts('admin.accounts.list');
+      const second = await getAccounts('admin.support.accounts.list');
+
+      expect(second.body.result.data.calls).toBe(
+        first.body.result.data.calls + 1,
+      );
+    });
+
+    it('runs the router middleware before the provider middleware', async () => {
+      const response = await getAccounts('admin.accounts.list');
+
+      expect(response.body.result.data).toMatchObject({
+        name: expect.any(String),
+        middlewares: ['admin', 'accounts'],
+      });
+    });
+
+    it('serves the procedures and children of a { procedures, nested } level', async () => {
+      await getAccounts('admin.accounts.list');
+      await getAccounts('admin.accounts.archived.list');
+    });
+
+    it('runs a mutation with input through a mount, procedure middleware last', async () => {
+      const response = await request(app.getHttpServer())
+        .post('/trpc/admin.accounts.rename')
+        .send({ name: '  Ada  ' })
+        .expect(200);
+
+      expect(response.body.result.data).toEqual({
+        name: 'Ada',
+        middlewares: ['admin', 'accounts', 'rename'],
+      });
+    });
+
+    it('does not serve a mounted provider at the root', async () => {
+      await request(app.getHttpServer())
+        .get('/trpc/accountsProcedures.list')
+        .expect(404);
+    });
+  });
 });

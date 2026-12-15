@@ -8,6 +8,7 @@ pub mod discovery;
 pub mod error;
 pub mod generation;
 pub mod generator;
+mod nested_mounts;
 pub mod parser;
 pub mod scanner;
 pub mod tsconfig;
@@ -49,6 +50,34 @@ pub struct RouterMetadata {
     pub alias: Option<String>,
     pub file_path: std::path::PathBuf,
     pub procedures: Vec<ProcedureMetadata>,
+    pub nested: Vec<NestedRoute>,
+    /// False for a provider that is only mounted through `nested` and has no
+    /// `@Router` of its own, so it is not served at the root.
+    pub standalone: bool,
+}
+
+/// One key of a router's `nested` map.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct NestedRoute {
+    pub key: String,
+    pub procedures: Option<ClassReference>,
+    pub children: Vec<Self>,
+}
+
+/// A class as written in a file: before resolution `file_path` is the file that
+/// mentions the name, afterwards it is the file that declares the class.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ClassReference {
+    pub class_name: String,
+    pub file_path: std::path::PathBuf,
+}
+
+impl RouterMetadata {
+    #[must_use]
+    pub fn is_declared_by(&self, reference: &ClassReference) -> bool {
+        (self.name.as_str(), self.file_path.as_path())
+            == (reference.class_name.as_str(), reference.file_path.as_path())
+    }
 }
 
 #[derive(Debug, Clone)]
@@ -72,6 +101,10 @@ pub struct ProcedureMetadata {
 pub struct OutputInference {
     pub router_class_name: String,
     pub router_file_path: std::path::PathBuf,
+    /// Name the generated file imports the class under. It differs from
+    /// `router_class_name` when classes of the same name from other files are
+    /// also imported.
+    pub local_name: String,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

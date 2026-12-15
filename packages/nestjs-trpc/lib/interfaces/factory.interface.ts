@@ -7,6 +7,7 @@ import type { TRPCMiddleware } from './middleware.interface';
 import type { Class, Constructor } from 'type-fest';
 import type { ProcedureType } from '../trpc.enum';
 import type { Parser } from './parser.interface';
+import type { NestedRouterMap } from '../decorators/router.decorator';
 
 export enum ProcedureParamDecoratorType {
   Options = 'options',
@@ -60,6 +61,7 @@ export interface RouterInstance {
   instance: unknown;
   middlewares: Array<Class<TRPCMiddleware> | Constructor<TRPCMiddleware>>;
   alias?: string;
+  nested?: NestedRouterMap;
 }
 
 export interface RoutersFactoryMetadata {

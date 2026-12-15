@@ -1,8 +1,10 @@
 use crate::parser::ParsedFile;
+use crate::NestedRoute;
 use std::path::{Path, PathBuf};
+use swc_common::Span;
 use swc_ecma_ast::{
-    CallExpr, Callee, Class, Decl, Decorator, Expr, ExprOrSpread, Lit, ModuleDecl, ModuleItem,
-    ObjectLit, Prop, PropName, PropOrSpread, Stmt,
+    CallExpr, Callee, Class, Decl, Decorator, Expr, Lit, ModuleDecl, ModuleItem, ObjectLit, Prop,
+    PropName, PropOrSpread, Stmt,
 };
 use tracing::{debug, trace};
 
@@ -19,6 +21,11 @@ pub struct RouterInfo {
 
     pub alias: Option<String>,
 
+    pub nested: Vec<NestedRoute>,
+
+    /// Span of a `nested` expression the CLI can't read statically.
+    pub unsupported_nested: Option<Span>,
+
     pub file_path: PathBuf,
 
     pub export_kind: RouterExportKind,
@@ -26,6 +33,13 @@ pub struct RouterInfo {
 
 #[derive(Debug, Clone, Default)]
 pub struct RouterParser;
+
+#[derive(Debug, Default)]
+struct RouterOptions {
+    alias: Option<String>,
+    nested: Vec<NestedRoute>,
+    unsupported_nested: Option<Span>,
+}
 
 impl RouterParser {
     #[must_use]
@@ -125,29 +139,35 @@ impl RouterParser {
         class
             .decorators
             .iter()
-            .find_map(Self::extract_router_decorator_info)
-            .map(|alias| RouterInfo {
+            .find_map(|decorator| Self::extract_router_decorator_info(decorator, file_path))
+            .map(|options| RouterInfo {
                 class_name: class_name.to_string(),
-                alias,
+                alias: options.alias,
+                nested: options.nested,
+                unsupported_nested: options.unsupported_nested,
                 file_path: file_path.to_path_buf(),
                 export_kind,
             })
     }
 
-    #[allow(clippy::option_option)] // Intentional: None=not Router, Some(None)=no alias, Some(Some)=alias
-    fn extract_router_decorator_info(decorator: &Decorator) -> Option<Option<String>> {
+    fn extract_router_decorator_info(
+        decorator: &Decorator,
+        file_path: &Path,
+    ) -> Option<RouterOptions> {
         match &*decorator.expr {
-            Expr::Call(call_expr) => Self::extract_from_call_expr(call_expr),
+            Expr::Call(call_expr) => Self::extract_from_call_expr(call_expr, file_path),
             Expr::Ident(ident) if ident.sym.as_ref() == "Router" => {
                 trace!("Found @Router decorator without arguments");
-                Some(None)
+                Some(RouterOptions::default())
             }
             _ => None,
         }
     }
 
-    #[allow(clippy::option_option)]
-    fn extract_from_call_expr(call_expression: &CallExpr) -> Option<Option<String>> {
+    fn extract_from_call_expr(
+        call_expression: &CallExpr,
+        file_path: &Path,
+    ) -> Option<RouterOptions> {
         let is_router_call = Self::is_router_callee(&call_expression.callee);
 
         if !is_router_call {
@@ -156,12 +176,20 @@ impl RouterParser {
 
         trace!("Found @Router() call expression");
 
-        if call_expression.args.is_empty() {
-            return Some(None);
-        }
+        let Some(first_argument) = call_expression.args.first() else {
+            return Some(RouterOptions::default());
+        };
 
-        let first_argument = &call_expression.args[0];
-        Some(Self::extract_alias_from_argument(first_argument))
+        let Expr::Object(object_literal) = &*first_argument.expr else {
+            return Some(RouterOptions::default());
+        };
+
+        let nested = super::nested::parse_nested_property_of(object_literal, "nested", file_path);
+        Some(RouterOptions {
+            alias: Self::extract_alias_from_object(object_literal),
+            unsupported_nested: nested.as_ref().err().copied(),
+            nested: nested.unwrap_or_default(),
+        })
     }
 
     fn is_router_callee(callee: &Callee) -> bool {
@@ -176,14 +204,6 @@ impl RouterParser {
         identifier.sym.as_ref() == "Router"
     }
 
-    fn extract_alias_from_argument(argument: &ExprOrSpread) -> Option<String> {
-        let Expr::Object(object_literal) = &*argument.expr else {
-            return None;
-        };
-
-        Self::extract_alias_from_object(object_literal)
-    }
-
     fn extract_alias_from_object(object: &ObjectLit) -> Option<String> {
         object
             .props
@@ -193,7 +213,7 @@ impl RouterParser {
     }
 }
 
-fn extract_property_box(property_or_spread: &PropOrSpread) -> Option<&Prop> {
+pub(super) fn extract_property_box(property_or_spread: &PropOrSpread) -> Option<&Prop> {
     let PropOrSpread::Prop(property) = property_or_spread else {
         return None;
     };
@@ -212,18 +232,17 @@ fn extract_alias_from_property(property: &Prop) -> Option<String> {
 }
 
 fn extract_alias_from_key_value(key_value: &swc_ecma_ast::KeyValueProp) -> Option<String> {
-    let is_alias_key = is_alias_key(&key_value.key);
-    if !is_alias_key {
+    if property_key_name(&key_value.key).as_deref() != Some("alias") {
         return None;
     }
     extract_string_value(&key_value.value)
 }
 
-fn is_alias_key(key: &PropName) -> bool {
+pub(super) fn property_key_name(key: &PropName) -> Option<String> {
     match key {
-        PropName::Ident(ident) => &*ident.sym == "alias",
-        PropName::Str(s) => &*s.value.to_string_lossy() == "alias",
-        _ => false,
+        PropName::Ident(ident) => Some(ident.sym.to_string()),
+        PropName::Str(s) => Some(s.value.to_string_lossy().into_owned()),
+        _ => None,
     }
 }
 
@@ -522,12 +541,16 @@ mod tests {
         let info1 = RouterInfo {
             class_name: "Test".to_string(),
             alias: Some("test".to_string()),
+            nested: Vec::new(),
+            unsupported_nested: None,
             file_path: PathBuf::from("test.ts"),
             export_kind: RouterExportKind::Named,
         };
         let info2 = RouterInfo {
             class_name: "Test".to_string(),
             alias: Some("test".to_string()),
+            nested: Vec::new(),
+            unsupported_nested: None,
             file_path: PathBuf::from("test.ts"),
             export_kind: RouterExportKind::Named,
         };
@@ -539,6 +562,8 @@ mod tests {
         let info = RouterInfo {
             class_name: "Test".to_string(),
             alias: Some("test".to_string()),
+            nested: Vec::new(),
+            unsupported_nested: None,
             file_path: PathBuf::from("test.ts"),
             export_kind: RouterExportKind::Named,
         };
@@ -551,6 +576,8 @@ mod tests {
         let info = RouterInfo {
             class_name: "Test".to_string(),
             alias: Some("test".to_string()),
+            nested: Vec::new(),
+            unsupported_nested: None,
             file_path: PathBuf::from("test.ts"),
             export_kind: RouterExportKind::Named,
         };
@@ -611,6 +638,41 @@ mod tests {
 
         assert_eq!(routers.len(), 1);
         assert_eq!(routers[0].alias, Some("users".to_string()));
+    }
+
+    #[test]
+    fn test_extract_router_with_nested_routes() {
+        let source = r"
+            @Router({
+                alias: 'admin',
+                nested: {
+                    users: { procedures: UsersProcedures, nested: { paid: PaidProcedures } },
+                    'billing': { invoices: InvoicesProcedures },
+                    SessionProcedures,
+                },
+            })
+            export class AdminRouter {}
+        ";
+
+        let routers = parse_and_extract(source);
+        let nested = &routers[0].nested;
+        let class_names = |route: &NestedRoute| {
+            route
+                .procedures
+                .as_ref()
+                .map(|reference| reference.class_name.clone())
+        };
+
+        assert_eq!(nested.len(), 3);
+        assert_eq!(class_names(&nested[0]).as_deref(), Some("UsersProcedures"));
+        assert_eq!(
+            class_names(&nested[0].children[0]).as_deref(),
+            Some("PaidProcedures")
+        );
+        assert_eq!(nested[1].key, "billing");
+        assert_eq!(class_names(&nested[1]), None);
+        assert_eq!(nested[1].children[0].key, "invoices");
+        assert_eq!(nested[2].key, "SessionProcedures");
     }
 
     #[test]

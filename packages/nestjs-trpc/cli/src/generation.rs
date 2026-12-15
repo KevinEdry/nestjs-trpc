@@ -38,8 +38,15 @@ pub fn run_generation(
     let start_time = Instant::now();
 
     let router_files = scan_router_files(base_directory, router_pattern)?;
-    let (typescript_parser, parsed_files) = parse_router_files(&router_files)?;
+    let (typescript_parser, mut parsed_files) = parse_router_files(&router_files)?;
     let mut routers = extract_routers(&parsed_files)?;
+    crate::nested_mounts::load_mounted_providers(
+        &mut routers,
+        &mut parsed_files,
+        &typescript_parser,
+        base_directory,
+    )?;
+    disambiguate_inference_names(&mut routers);
     let schema_locations =
         build_schema_locations(&typescript_parser, &parsed_files, base_directory);
     ensure_parser_functions_are_importable(&routers, &parsed_files)?;
@@ -58,7 +65,7 @@ pub fn run_generation(
         import_extension,
     )?;
 
-    let router_count = routers.len();
+    let router_count = routers.iter().filter(|router| router.standalone).count();
     let procedure_count = routers.iter().map(|r| r.procedures.len()).sum();
     // u128 millis won't overflow u64 for any realistic program lifetime (584 million years)
     #[allow(clippy::cast_possible_truncation)]
@@ -147,6 +154,25 @@ fn print_parse_error(error: &ParserError) {
     warn!("Parse error: {}", error);
 }
 
+fn unsupported_nested_error(
+    parsed_file: &ParsedFile,
+    class_name: &str,
+    span: swc_common::Span,
+) -> anyhow::Error {
+    let (line, column) = parsed_file.get_line_col(span);
+    crate::error::ParserError::InvalidDecoratorArgs {
+        path: parsed_file.file_path.clone(),
+        decorator: "Router".to_string(),
+        message: format!(
+            "{class_name} uses `{}` at line {line}, column {column} in `nested`. \
+            The CLI only reads inline objects of `key: Class` and `key: {{ ... }}` entries, \
+            so write the map inline.",
+            parsed_file.get_source_text(span)
+        ),
+    }
+    .into()
+}
+
 fn extract_routers(parsed_files: &[ParsedFile]) -> Result<Vec<RouterMetadata>> {
     let router_parser = RouterParser::new();
     let decorator_parser = DecoratorParser::new();
@@ -155,6 +181,13 @@ fn extract_routers(parsed_files: &[ParsedFile]) -> Result<Vec<RouterMetadata>> {
 
     for parsed_file in parsed_files {
         let router_infos = router_parser.extract_routers(parsed_file);
+
+        let unsupported = router_infos
+            .iter()
+            .find_map(|router| Some((&router.class_name, router.unsupported_nested?)));
+        if let Some((class_name, span)) = unsupported {
+            return Err(unsupported_nested_error(parsed_file, class_name, span));
+        }
 
         for router_info in router_infos {
             let mut procedures = extract_procedures_from_class(
@@ -170,6 +203,8 @@ fn extract_routers(parsed_files: &[ParsedFile]) -> Result<Vec<RouterMetadata>> {
                 alias: router_info.alias,
                 file_path: router_info.file_path,
                 procedures,
+                nested: router_info.nested,
+                standalone: true,
             };
 
             debug!(
@@ -200,6 +235,33 @@ fn extract_routers(parsed_files: &[ParsedFile]) -> Result<Vec<RouterMetadata>> {
     Ok(routers)
 }
 
+/// Gives each class that output inference imports its own local name, so two
+/// classes of the same name from different files don't share one import.
+fn disambiguate_inference_names(routers: &mut [RouterMetadata]) {
+    let mut files_by_class: HashMap<String, Vec<PathBuf>> = HashMap::new();
+    let inferences = routers
+        .iter_mut()
+        .flat_map(|router| &mut router.procedures)
+        .filter_map(|procedure| procedure.output_inference.as_mut());
+
+    for inference in inferences {
+        let files = files_by_class
+            .entry(inference.router_class_name.clone())
+            .or_default();
+        let index = files
+            .iter()
+            .position(|file| *file == inference.router_file_path)
+            .unwrap_or_else(|| {
+                files.push(inference.router_file_path.clone());
+                files.len() - 1
+            });
+        // `Class_2` could clash with a real class of that name; pick a free name if it ever does.
+        if index > 0 {
+            inference.local_name = format!("{}_{}", inference.router_class_name, index + 1);
+        }
+    }
+}
+
 fn apply_output_inference(procedures: &mut [ProcedureMetadata], router_info: &RouterInfo) {
     if router_info.export_kind != RouterExportKind::Named {
         return;
@@ -213,6 +275,7 @@ fn apply_output_inference(procedures: &mut [ProcedureMetadata], router_info: &Ro
         procedure.output_inference = Some(OutputInference {
             router_class_name: router_info.class_name.clone(),
             router_file_path: router_info.file_path.clone(),
+            local_name: router_info.class_name.clone(),
         });
     }
 }

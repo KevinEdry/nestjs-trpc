@@ -138,6 +138,15 @@ impl<'a> ImportResolver<'a> {
         }
     }
 
+    pub fn resolve_export(
+        &mut self,
+        file_path: &Path,
+        name: &str,
+        base_directory: &Path,
+    ) -> ImportResult<ResolvedImport> {
+        self.resolve_import(file_path, name, base_directory, 0)
+    }
+
     fn resolve_import(
         &mut self,
         file_path: &Path,

@@ -112,6 +112,43 @@ The `@Query(){:tsx}` decorator before the `findAll(){:tsx}` method tells **NestJ
 Similar to NestJS providers, we need to register the routers with Nest so that it can perform the injection and type generation. 
 We do this by editing our module file and adding the routers to the `providers` array of the `@Module(){:tsx}` decorator.
 
+#### Nested routers
+
+A router can serve procedures from other providers under its own path with the `nested` option. Each key is a public name, and each value is an `@Injectable()` class with `@Query()`, `@Mutation()` or `@Subscription()` methods. The class does not need its own `@Router()`.
+
+```typescript filename="admin.router.ts" copy
+import { Router, UseMiddlewares } from 'nestjs-trpc';
+import { UsersProcedures } from './users/users.procedures';
+import { PaidUsersProcedures } from './users/paid-users.procedures';
+import { BillingProcedures } from './billing/billing.procedures';
+import { AdminMiddleware } from './admin.middleware';
+
+@Router({
+  alias: 'admin',
+  nested: {
+    users: { procedures: UsersProcedures, nested: { paid: PaidUsersProcedures } },
+    finance: { billing: BillingProcedures },
+  },
+})
+@UseMiddlewares(AdminMiddleware)
+export class AdminRouter {}
+```
+
+This serves `admin.users.list`, `admin.users.paid.count` and `admin.finance.billing.invoices`, and the generated `AppRouter` has the same tree.
+
+- A class mounts its procedures at that key.
+- A plain object groups child keys, like `finance` above.
+- `{ procedures, nested }` gives a level its own procedures and children.
+- The same class can be mounted at several paths. Every path uses the same provider instance.
+- A mounted class is not served at the root unless it also has its own `@Router()`.
+- Mounted procedures run the router's `@UseMiddlewares()` first, then the class's, then the procedure's own.
+
+Register each mounted class as a provider in exactly one module, usually its feature module. It must be a singleton. When a mount breaks one of these rules, or a key is also a procedure of the router, the app fails at startup with an error that names the path.
+
+<Callout type="info">
+  The CLI follows each mounted class to the file that declares it through relative imports, `tsconfig` path aliases and barrel files. Mounted classes don't need to match the router file pattern. Write the `nested` map inline in `@Router()`, as `key: Class` and `key: { ... }` entries: the CLI fails generation on a variable, spread or other expression it can't read.
+</Callout>
+
 #### Method Decorators
 
 ##### Procedures

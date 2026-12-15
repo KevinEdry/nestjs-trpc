@@ -53,7 +53,7 @@ fn build_tsconfig(nestjs_trpc_node_modules: &std::path::Path) -> String {
             "zod": ["{}/node_modules/zod"]
         }}
     }},
-    "include": ["server.ts"],
+    "include": ["server.ts", "*.check.ts"],
     "files": ["stubs.d.ts"]
 }}"#,
         nestjs_trpc_node_modules.display(),
@@ -325,6 +325,18 @@ fn extract_identifier(text: &str) -> Option<String> {
     }
 }
 
+/// Copies a fixture's `*.check.ts` files next to the generated `server.ts`, so tsc
+/// also checks how a client sees the `AppRouter`.
+fn copy_client_checks(fixture_path: &std::path::Path, output_path: &std::path::Path) {
+    for entry in fs::read_dir(fixture_path).expect("Failed to read fixture") {
+        let path = entry.expect("Failed to read fixture entry").path();
+        let is_check = path.to_string_lossy().ends_with(".check.ts");
+        if is_check {
+            fs::copy(&path, output_path.join(path.file_name().unwrap())).unwrap();
+        }
+    }
+}
+
 fn generate_and_validate_typescript(fixture_name: &str) {
     let fixture_path = fixtures_directory().join(fixture_name);
 
@@ -338,6 +350,7 @@ fn generate_and_validate_typescript(fixture_name: &str) {
     let generated_content = fs::read_to_string(&server_file).expect("Failed to read server.ts");
 
     create_stub_declarations(output_path, &generated_content, &fixture_path);
+    copy_client_checks(&fixture_path, output_path);
 
     let nestjs_trpc_node_modules = nestjs_trpc_package();
     let tsconfig_content = build_tsconfig(&nestjs_trpc_node_modules);
@@ -403,6 +416,11 @@ fn validate_enum_literals_compile() {
 #[test]
 fn validate_external_imports_compile() {
     generate_and_validate_typescript("external-imports");
+}
+
+#[test]
+fn validate_nested_keys_that_are_not_identifiers_compile() {
+    generate_and_validate_typescript("nested-keys");
 }
 
 #[test]

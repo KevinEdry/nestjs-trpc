@@ -28,6 +28,22 @@ impl Default for ServerGenerator {
     }
 }
 
+/// A key as written in an object literal: bare when it is an identifier,
+/// otherwise an escaped string literal such as `"paid-users"`.
+fn property_key(key: &str) -> String {
+    let mut characters = key.chars();
+    let is_identifier = characters
+        .next()
+        .is_some_and(|first| first.is_ascii_alphabetic() || first == '_' || first == '$')
+        && characters.all(|character| {
+            character.is_ascii_alphanumeric() || character == '_' || character == '$'
+        });
+    if is_identifier {
+        return key.to_string();
+    }
+    serde_json::Value::from(key).to_string()
+}
+
 impl ServerGenerator {
     #[must_use]
     pub fn new() -> Self {
@@ -145,6 +161,7 @@ impl ServerGenerator {
     ) -> String {
         let indent = self.indent.repeat(depth);
         let inner_indent = self.indent.repeat(depth + 1);
+        let router_key = property_key(router_key);
 
         if procedures.is_empty() && nested.is_empty() {
             return format!("{indent}{router_key}: t.router({{}})");

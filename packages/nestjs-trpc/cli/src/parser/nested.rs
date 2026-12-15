@@ -1,12 +1,18 @@
 //! Parses the `nested` option of `@Router`.
+//!
+//! Only inline object literals of `key: Class` and `key: { ... }` entries are
+//! supported. Anything else fails with the span of the unsupported expression,
+//! so generation never succeeds with a partial `AppRouter`.
 
 use std::path::Path;
 
-use swc_ecma_ast::{Expr, ObjectLit, Prop};
-use tracing::warn;
+use swc_common::{Span, Spanned};
+use swc_ecma_ast::{Expr, ObjectLit, Prop, PropOrSpread};
 
 use super::router::{extract_property_box, property_key_name};
 use crate::{ClassReference, NestedRoute};
+
+pub(super) type NestedResult<T> = Result<T, Span>;
 
 fn find_property<'a>(object: &'a ObjectLit, name: &str) -> Option<&'a Expr> {
     object
@@ -22,72 +28,78 @@ fn find_property<'a>(object: &'a ObjectLit, name: &str) -> Option<&'a Expr> {
         })
 }
 
-pub(super) fn find_object_property<'a>(object: &'a ObjectLit, name: &str) -> Option<&'a ObjectLit> {
-    if let Expr::Object(nested) = find_property(object, name)? {
-        return Some(nested);
+/// Parses `name: { ... }` of `object`; a missing property is an empty map.
+pub(super) fn parse_nested_property_of(
+    object: &ObjectLit,
+    name: &str,
+    file_path: &Path,
+) -> NestedResult<Vec<NestedRoute>> {
+    match find_property(object, name) {
+        None => Ok(Vec::new()),
+        Some(Expr::Object(nested)) => parse_nested_map(nested, file_path),
+        Some(other) => Err(other.span()),
     }
-    warn!("@Router {name} must be an object literal; ignoring it");
-    None
 }
 
-pub(super) fn parse_nested_map(object: &ObjectLit, file_path: &Path) -> Vec<NestedRoute> {
+fn parse_nested_map(object: &ObjectLit, file_path: &Path) -> NestedResult<Vec<NestedRoute>> {
     object
         .props
         .iter()
-        .filter_map(|property_or_spread| {
-            let route = extract_property_box(property_or_spread)
-                .and_then(|property| parse_nested_property(property, file_path));
-            if route.is_none() {
-                warn!("Skipping a nested entry that is not `key: Class` or `key: {{ ... }}`");
-            }
-            route
+        .map(|property_or_spread| match property_or_spread {
+            PropOrSpread::Prop(property) => parse_nested_entry(property, file_path),
+            PropOrSpread::Spread(spread) => Err(spread.span()),
         })
         .collect()
 }
 
-fn parse_nested_property(property: &Prop, file_path: &Path) -> Option<NestedRoute> {
+fn parse_nested_entry(property: &Prop, file_path: &Path) -> NestedResult<NestedRoute> {
     match property {
-        Prop::Shorthand(identifier) => Some(NestedRoute {
+        Prop::Shorthand(identifier) => Ok(NestedRoute {
             key: identifier.sym.to_string(),
             procedures: Some(class_reference(&identifier.sym, file_path)),
             children: Vec::new(),
         }),
         Prop::KeyValue(key_value) => {
-            let key = property_key_name(&key_value.key)?;
+            let key = property_key_name(&key_value.key).ok_or_else(|| key_value.key.span())?;
             parse_nested_value(key, &key_value.value, file_path)
         }
-        _ => None,
+        other => Err(other.span()),
     }
 }
 
-fn parse_nested_value(key: String, value: &Expr, file_path: &Path) -> Option<NestedRoute> {
+fn parse_nested_value(key: String, value: &Expr, file_path: &Path) -> NestedResult<NestedRoute> {
     match value {
-        Expr::Ident(identifier) => Some(NestedRoute {
+        Expr::Ident(identifier) => Ok(NestedRoute {
             key,
             procedures: Some(class_reference(&identifier.sym, file_path)),
             children: Vec::new(),
         }),
-        Expr::Object(object) => Some(parse_nested_level(key, object, file_path)),
-        _ => None,
+        Expr::Object(object) => parse_nested_level(key, object, file_path),
+        other => Err(other.span()),
     }
 }
 
-fn parse_nested_level(key: String, object: &ObjectLit, file_path: &Path) -> NestedRoute {
-    let Some(Expr::Ident(procedures)) = find_property(object, "procedures") else {
-        return NestedRoute {
+fn parse_nested_level(
+    key: String,
+    object: &ObjectLit,
+    file_path: &Path,
+) -> NestedResult<NestedRoute> {
+    let Some(procedures) = find_property(object, "procedures") else {
+        return Ok(NestedRoute {
             key,
             procedures: None,
-            children: parse_nested_map(object, file_path),
-        };
+            children: parse_nested_map(object, file_path)?,
+        });
+    };
+    let Expr::Ident(procedures) = procedures else {
+        return Err(procedures.span());
     };
 
-    NestedRoute {
+    Ok(NestedRoute {
         key,
         procedures: Some(class_reference(&procedures.sym, file_path)),
-        children: find_object_property(object, "nested")
-            .map(|nested| parse_nested_map(nested, file_path))
-            .unwrap_or_default(),
-    }
+        children: parse_nested_property_of(object, "nested", file_path)?,
+    })
 }
 
 fn class_reference(class_name: &str, file_path: &Path) -> ClassReference {

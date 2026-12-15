@@ -198,6 +198,44 @@ fn nested_mount_of_an_unresolvable_class_names_its_path() {
         .contains("Could not find the class UsersProcedures mounted at \"admin.users\""));
 }
 
+#[test]
+fn nested_map_the_cli_cannot_read_fails_generation_with_the_expression() {
+    for (nested, expression) in [
+        ("mounts", "mounts"),
+        ("{ users: mounts.users }", "mounts.users"),
+        ("{ ...mounts }", "...mounts"),
+        (
+            "{ users: { procedures: UsersProcedures, nested: mounts } }",
+            "mounts",
+        ),
+    ] {
+        let project = TempDir::new().expect("Failed to create temp directory");
+        fs::write(
+            project.path().join("admin.router.ts"),
+            format!(
+                "import {{ Router }} from 'nestjs-trpc';\nimport {{ UsersProcedures }} from './users';\n\nconst mounts = {{ users: UsersProcedures }};\n\n@Router({{ alias: 'admin', nested: {nested} }})\nexport class AdminRouter {{}}\n"
+            ),
+        )
+        .unwrap();
+
+        let error = run_generation(
+            project.path(),
+            &project.path().join("generated"),
+            "**/*.router.ts",
+            None,
+            false,
+        )
+        .unwrap_err()
+        .to_string();
+
+        assert!(error.contains("admin.router.ts"), "{error}");
+        assert!(
+            error.contains(&format!("AdminRouter uses `{expression}`")),
+            "{error}"
+        );
+    }
+}
+
 fn copy_directory(source: &std::path::Path, target: &std::path::Path) {
     for entry in fs::read_dir(source).unwrap() {
         let entry = entry.unwrap();

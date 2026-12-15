@@ -153,6 +153,25 @@ fn print_parse_error(error: &ParserError) {
     warn!("Parse error: {}", error);
 }
 
+fn unsupported_nested_error(
+    parsed_file: &ParsedFile,
+    class_name: &str,
+    span: swc_common::Span,
+) -> anyhow::Error {
+    let (line, column) = parsed_file.get_line_col(span);
+    crate::error::ParserError::InvalidDecoratorArgs {
+        path: parsed_file.file_path.clone(),
+        decorator: "Router".to_string(),
+        message: format!(
+            "{class_name} uses `{}` at line {line}, column {column} in `nested`. \
+            The CLI only reads inline objects of `key: Class` and `key: {{ ... }}` entries, \
+            so write the map inline.",
+            parsed_file.get_source_text(span)
+        ),
+    }
+    .into()
+}
+
 fn extract_routers(parsed_files: &[ParsedFile]) -> Result<Vec<RouterMetadata>> {
     let router_parser = RouterParser::new();
     let decorator_parser = DecoratorParser::new();
@@ -161,6 +180,13 @@ fn extract_routers(parsed_files: &[ParsedFile]) -> Result<Vec<RouterMetadata>> {
 
     for parsed_file in parsed_files {
         let router_infos = router_parser.extract_routers(parsed_file);
+
+        let unsupported = router_infos
+            .iter()
+            .find_map(|router| Some((&router.class_name, router.unsupported_nested?)));
+        if let Some((class_name, span)) = unsupported {
+            return Err(unsupported_nested_error(parsed_file, class_name, span));
+        }
 
         for router_info in router_infos {
             let mut procedures = extract_procedures_from_class(

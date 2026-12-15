@@ -1,6 +1,7 @@
 use crate::parser::ParsedFile;
 use crate::NestedRoute;
 use std::path::{Path, PathBuf};
+use swc_common::Span;
 use swc_ecma_ast::{
     CallExpr, Callee, Class, Decl, Decorator, Expr, Lit, ModuleDecl, ModuleItem, ObjectLit, Prop,
     PropName, PropOrSpread, Stmt,
@@ -22,6 +23,9 @@ pub struct RouterInfo {
 
     pub nested: Vec<NestedRoute>,
 
+    /// Span of a `nested` expression the CLI can't read statically.
+    pub unsupported_nested: Option<Span>,
+
     pub file_path: PathBuf,
 
     pub export_kind: RouterExportKind,
@@ -34,6 +38,7 @@ pub struct RouterParser;
 struct RouterOptions {
     alias: Option<String>,
     nested: Vec<NestedRoute>,
+    unsupported_nested: Option<Span>,
 }
 
 impl RouterParser {
@@ -139,6 +144,7 @@ impl RouterParser {
                 class_name: class_name.to_string(),
                 alias: options.alias,
                 nested: options.nested,
+                unsupported_nested: options.unsupported_nested,
                 file_path: file_path.to_path_buf(),
                 export_kind,
             })
@@ -178,11 +184,11 @@ impl RouterParser {
             return Some(RouterOptions::default());
         };
 
+        let nested = super::nested::parse_nested_property_of(object_literal, "nested", file_path);
         Some(RouterOptions {
             alias: Self::extract_alias_from_object(object_literal),
-            nested: super::nested::find_object_property(object_literal, "nested")
-                .map(|nested| super::nested::parse_nested_map(nested, file_path))
-                .unwrap_or_default(),
+            unsupported_nested: nested.as_ref().err().copied(),
+            nested: nested.unwrap_or_default(),
         })
     }
 
@@ -536,6 +542,7 @@ mod tests {
             class_name: "Test".to_string(),
             alias: Some("test".to_string()),
             nested: Vec::new(),
+            unsupported_nested: None,
             file_path: PathBuf::from("test.ts"),
             export_kind: RouterExportKind::Named,
         };
@@ -543,6 +550,7 @@ mod tests {
             class_name: "Test".to_string(),
             alias: Some("test".to_string()),
             nested: Vec::new(),
+            unsupported_nested: None,
             file_path: PathBuf::from("test.ts"),
             export_kind: RouterExportKind::Named,
         };
@@ -555,6 +563,7 @@ mod tests {
             class_name: "Test".to_string(),
             alias: Some("test".to_string()),
             nested: Vec::new(),
+            unsupported_nested: None,
             file_path: PathBuf::from("test.ts"),
             export_kind: RouterExportKind::Named,
         };
@@ -568,6 +577,7 @@ mod tests {
             class_name: "Test".to_string(),
             alias: Some("test".to_string()),
             nested: Vec::new(),
+            unsupported_nested: None,
             file_path: PathBuf::from("test.ts"),
             export_kind: RouterExportKind::Named,
         };

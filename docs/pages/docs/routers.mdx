@@ -146,7 +146,7 @@ This serves `admin.users.list`, `admin.users.paid.count` and `admin.finance.bill
 Register each mounted class as a provider in exactly one module, usually its feature module. It must be a singleton. When a mount breaks one of these rules, or a key is also a procedure of the router, the app fails at startup with an error that names the path.
 
 <Callout type="info">
-  The CLI follows each mounted class to the file that declares it through relative imports, `tsconfig` path aliases and barrel files. Mounted classes don't need to match the router file pattern.
+  The CLI follows each mounted class to the file that declares it through relative imports, `tsconfig` path aliases and barrel files. Mounted classes don't need to match the router file pattern. Write the `nested` map inline in `@Router()`, as `key: Class` and `key: { ... }` entries: the CLI fails generation on a variable, spread or other expression it can't read.
 </Callout>
 
 #### Method Decorators
